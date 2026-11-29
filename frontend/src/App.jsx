@@ -131,7 +131,6 @@ function App() {
       setAnalytics(nextAnalytics);
       setAppointments(nextAppointments);
       setLastUpdated(new Date());
-      setNotice(null);
     } catch (error) {
       if (requestId === dashboardRequestId.current) {
         setNotice({ type: 'error', text: error.message });

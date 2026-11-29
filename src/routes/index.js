@@ -82,8 +82,10 @@ router.get('/public/tickets/:code', async (req, res, next) => {
       .lean();
     if (token) {
       const estimate = ['waiting', 'serving'].includes(token.status)
+        && token.counterId
         ? await estimateWait(token.counterId, token.service)
         : null;
+      const counter = token.counterId;
       res.json({
         type: 'token',
         publicCode: token.publicCode,
@@ -91,7 +93,7 @@ router.get('/public/tickets/:code', async (req, res, next) => {
         service: token.service,
         status: token.status,
         createdAt: token.createdAt,
-        counter: { name: token.counterId.name, code: token.counterId.code },
+        counter: counter ? { name: counter.name, code: counter.code } : null,
         waitMinutes: estimate ? estimate.waitMinutes : null,
       });
       return;
@@ -107,7 +109,9 @@ router.get('/public/tickets/:code', async (req, res, next) => {
       service: appointment.service,
       scheduledAt: appointment.scheduledAt,
       status: appointment.status,
-      counter: { name: appointment.counterId.name, code: appointment.counterId.code },
+      counter: appointment.counterId
+        ? { name: appointment.counterId.name, code: appointment.counterId.code }
+        : null,
     });
   } catch (error) {
     next(error);
@@ -244,6 +248,7 @@ router.post('/appointments', async (req, res, next) => {
 
     const selectedDate = new Date(suggestion.slotAt);
     const counter = await Counter.findById(suggestion.counterId);
+    if (!counter || !counter.isActive) throw fail('Selected counter is unavailable', 409);
     const slotEnd = new Date(selectedDate.getTime() + 30 * 60000);
     const reserved = await Appointment.countDocuments({
       counterId: counter._id,
@@ -257,7 +262,15 @@ router.post('/appointments', async (req, res, next) => {
       customerName,
       scheduledAt: selectedDate,
     });
-    res.status(201).json(appointment);
+    const confirmed = await Appointment.findById(appointment._id)
+      .populate('counterId', 'name code')
+      .lean();
+    res.status(201).json({
+      ...confirmed,
+      counter: confirmed.counterId
+        ? { name: confirmed.counterId.name, code: confirmed.counterId.code }
+        : null,
+    });
   } catch (error) {
     next(error);
   }
