@@ -7,6 +7,7 @@ const tokenSchema = new mongoose.Schema({
   tokenNumber: { type: Number, required: true },
   service: { type: String, required: true, trim: true, index: true },
   customerName: { type: String, trim: true, default: '' },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   appointmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
   status: {
     type: String,

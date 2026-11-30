@@ -5,7 +5,7 @@ React dashboard with a MongoDB/Express API, Socket.IO live updates, Python deman
 ## Run locally
 
 1. Install Node.js and MongoDB.
-2. Copy `.env.example` to `.env` and set `MONGODB_URI`.
+2. Copy `.env.example` to `.env`. Set `MONGODB_URI`, a `JWT_SECRET` of at least 32 characters, and the initial `ADMIN_EMAIL` and `ADMIN_PASSWORD` (at least 12 characters). The administrator account is created once on startup; changing these variables does not reset an existing password. For example, generate a secret with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
 3. Run `npm install`, then `npm run dev`.
 4. In a second terminal, run `cd forecasting` and `python app.py` to start the Python forecast service on port `8000`. It uses only the Python standard library.
 5. In another terminal, run `cd frontend`, copy `frontend/.env.example` to `frontend/.env`, then run `npm install` and `npm run dev`.
@@ -20,10 +20,16 @@ All API routes are under `/api`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `POST` | `/auth/register` | Register a student account (`name`, `email`, `password`; minimum 8-character password) |
+| `POST` | `/auth/login` | Sign in and receive a bearer session token |
+| `GET` | `/auth/me` | Return the signed-in account |
 | `POST` | `/counters` | Create a counter (`name`, `code`, optional `services`, `capacity`, `avgServiceMinutes`) |
 | `GET` | `/counters` | List counters |
 | `PATCH` | `/counters/:id` | Update counter configuration |
-| `POST` | `/tokens` | Issue a live token (`service`, optional `customerName` and `counterId`); response includes estimated wait |
+| `POST` | `/tokens` | Signed-in student issues a live token (`service`, optional `customerName` and `counterId`); response includes estimated wait |
+| `GET` | `/me/tokens` | List the signed-in student's latest 50 tickets |
+| `GET` | `/me/appointments` | List the signed-in student's latest 50 appointments |
+| `GET` | `/admin/tokens?status=&code=&service=&limit=` | Administrator-only token registry (latest 100 by default; exact code/service/status filters) |
 | `GET` | `/public/tickets/:code` | Return privacy-limited token/appointment status for the QR link |
 | `GET` | `/board?counterId=` | Get today's waiting and serving tokens grouped by counter |
 | `PATCH` | `/tokens/:id/status` | Move a token to `serving`, `completed`, `no_show`, or `cancelled` |
@@ -33,6 +39,8 @@ All API routes are under `/api`.
 | `POST` | `/appointments/:id/check-in` | Check in a booked appointment and issue its token |
 | `POST` | `/appointments/:id/no-show` | Mark an appointment as a no-show |
 | `GET` | `/analytics?from=&to=` | Return totals, no-show rate, average service duration, hourly traffic, and counter breakdown |
+
+Send the login/register token as `Authorization: Bearer <token>` for protected API requests. Student registration always creates a student account; public registration cannot grant administrator access. Administrator access is provisioned using `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the backend environment. Queue management, counter setup, analytics, appointment operations, and the token registry require an administrator account. Students can issue tickets, see only their own tickets and appointments, and follow ticket status using the public QR lookup.
 
 Recommendations return the lowest-wait half-hour slots (up to eight hours ahead). Node sends 30 days of hourly service counts, including zero-count hours, to Python; Python forecasts each hour using a weighted recent/older average. If the Python service is unavailable, recommendation requests return an explicit service error. Walk-in token issuance continues using live queue load without depending on forecasting.
 

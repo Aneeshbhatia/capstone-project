@@ -14,6 +14,7 @@ createRoot(document.getElementById('root')).render(
         <Route path="/appointments" element={<App />} />
         <Route path="/analytics" element={<App />} />
         <Route path="/services" element={<App />} />
+        <Route path="/admin/tokens" element={<App />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

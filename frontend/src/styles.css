@@ -294,6 +294,58 @@ h1 { margin: 11px 0 5px; color: #1c2a43; font: 700 25px 'Segoe UI', Arial, sans-
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
+.auth-page { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: linear-gradient(135deg, #f8faff, #eef2fa); }
+.auth-card { width: min(100%, 430px); padding: 34px; border: 1px solid #e6ebf3; border-radius: 16px; background: #fff; box-shadow: 0 16px 50px #17253f12; }
+.auth-brand { margin-bottom: 36px; padding: 0; color: var(--ink); }
+.auth-card h1 { margin: 13px 0 7px; font-size: 25px; }
+.auth-description { margin: 0 0 23px; color: #748198; font-size: 12px; line-height: 1.6; }
+.auth-card .form-stack { gap: 15px; }
+.auth-card .form-stack label { font-size: 11px; }
+.auth-card .form-stack input { height: 42px; font-size: 12px; }
+.auth-card .primary-button { min-height: 42px; margin-top: 4px; font-size: 12px; }
+.auth-switch { margin: 19px 0 0; color: #748198; font-size: 11px; text-align: center; }
+.auth-switch button { padding: 0; border: 0; color: #416ce9; background: none; font-weight: 600; }
+.auth-admin-note { margin: 21px 0 0; color: #96a1b0; font-size: 10px; line-height: 1.5; text-align: center; }
+.auth-error, .student-error { color: #a34646; font-size: 11px; line-height: 1.5; }
+.student-page { min-height: 100vh; background: linear-gradient(135deg, #f8faff 0%, #f4f6fb 48%, #f8f9fc 100%); }
+.student-header { display: flex; height: 68px; align-items: center; justify-content: space-between; padding: 0 max(24px, calc((100vw - 1060px) / 2)); border-bottom: 1px solid #e9edf3; background: #fff; }
+.student-header .brand { color: var(--ink); }
+.student-account { display: flex; align-items: center; gap: 14px; color: #59677e; font-size: 12px; }
+.student-content { display: grid; max-width: 1060px; gap: 18px; margin: auto; padding: 38px 24px; }
+.student-content > h1 { margin: -8px 0 -12px; }
+.student-issue-panel, .student-list-panel { padding: 20px; }
+.student-issue-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.student-appointment-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+.student-issue-form label { display: grid; gap: 6px; color: #66748a; font-size: 11px; font-weight: 600; }
+.student-issue-form input, .student-issue-form select { width: 100%; height: 40px; padding: 0 10px; border: 1px solid #e6eaf1; border-radius: 6px; color: #485771; background: #fff; font-size: 11px; }
+.student-ticket-list { display: grid; }
+.student-ticket { display: flex; min-width: 0; align-items: center; gap: 13px; padding: 12px 0; border-bottom: 1px solid #eff1f5; }
+.student-ticket:last-child { border-bottom: 0; }
+.student-ticket-copy { display: grid; min-width: 0; flex: 1; gap: 5px; }
+.student-ticket-copy strong { overflow: hidden; color: #394963; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.student-ticket-copy span { color: #97a2b1; font-size: 10px; }
+.student-ticket .appointment-date { flex: 0 0 auto; }
+.student-error { padding: 12px 14px; border: 1px solid #f4d8d8; border-radius: 8px; background: #fff6f5; }
+.ticket-status-details { display: grid; justify-items: center; gap: 12px; color: #748198; font-size: 12px; }
+.ticket-status-card .auth-admin-note { text-align: center; }
+.token-filter-form { display: grid; grid-template-columns: minmax(0, 1fr) 180px auto; align-items: end; gap: 10px; margin: 0 0 16px; }
+.token-filter-form label { display: grid; gap: 6px; color: #66748a; font-size: 10px; font-weight: 600; }
+.token-filter-form input, .token-filter-form select { height: 36px; padding: 0 9px; border: 1px solid #e6eaf1; border-radius: 6px; color: #485771; background: #fff; font-size: 10px; }
+.token-filter-form .subtle-button { min-height: 36px; }
+.status-pill.completed { color: #32946e; background: #f0faf4; }
+.status-pill.no_show, .status-pill.cancelled { color: #a46d49; background: #fff6ee; }
+
+@media (max-width: 620px) {
+  .auth-card { padding: 25px 20px; }
+  .student-header { padding: 0 17px; }
+  .student-account { gap: 8px; font-size: 10px; }
+  .student-content { padding: 27px 14px; }
+  .student-issue-form, .token-filter-form { grid-template-columns: 1fr; }
+  .student-ticket { flex-wrap: wrap; gap: 8px; }
+  .student-ticket-copy { flex-basis: calc(100% - 50px); }
+  .student-ticket .small-action { margin-left: auto; }
+}
+
 .last-updated { color: #97a2b3; font-size: 10px; white-space: nowrap; }
 .nav-item, .icon-button, .primary-button, .secondary-button, .subtle-button, .small-action, .text-button, .slot-card, .appointment-actions button {
   transition: color .16s ease, background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .16s ease;

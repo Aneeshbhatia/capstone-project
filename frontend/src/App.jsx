@@ -16,15 +16,21 @@ const SERVICE_CATALOG = [
 ];
 
 async function request(path, options = {}) {
+  const sessionToken = localStorage.getItem('queuewise-session');
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       ...options.headers,
     },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(data.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -65,9 +71,64 @@ function Icon({ name, size = 18 }) {
 }
 
 function App() {
+  const [session, setSession] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [sessionError, setSessionError] = useState('');
+  const ticketCode = new URLSearchParams(window.location.search).get('ticket');
+
+  const verifySession = useCallback(async () => {
+    const token = localStorage.getItem('queuewise-session');
+    if (!token) {
+      setSession(null);
+      setCheckingSession(false);
+      return;
+    }
+    setCheckingSession(true);
+    setSessionError('');
+    try {
+      const { user } = await request('/auth/me');
+      setSession({ token, user });
+    } catch (error) {
+      if (error.status === 401) {
+        localStorage.removeItem('queuewise-session');
+        setSession(null);
+      } else {
+        setSessionError(error.message);
+      }
+    } finally {
+      setCheckingSession(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!ticketCode) verifySession();
+  }, [ticketCode, verifySession]);
+
+  function signOut() {
+    localStorage.removeItem('queuewise-session');
+    setSession(null);
+  }
+
+  if (ticketCode) return <PublicTicketPage code={ticketCode} />;
+  if (checkingSession) return <div className="auth-page"><div className="auth-card">Checking your account…</div></div>;
+  if (!session) {
+    return sessionError
+      ? <div className="auth-page"><div className="auth-card"><h1>Can’t connect</h1><p>{sessionError}</p><button className="primary-button full-width" onClick={verifySession}>Try again</button></div></div>
+      : <AuthScreen onAuthenticated={(nextSession) => {
+        localStorage.setItem('queuewise-session', nextSession.token);
+        setSession(nextSession);
+      }} />;
+  }
+  if (session.user.role === 'admin') return <Dashboard auth={session} onSignOut={signOut} />;
+  return <StudentPortal auth={session} onSignOut={signOut} />;
+}
+
+function Dashboard({ auth, onSignOut }) {
   const [counters, setCounters] = useState([]);
   const [board, setBoard] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [adminTokens, setAdminTokens] = useState([]);
+  const [tokenFilter, setTokenFilter] = useState({ code: '', status: '' });
   const [analytics, setAnalytics] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
@@ -88,6 +149,7 @@ function App() {
     '/appointments': 'Appointments',
     '/analytics': 'Analytics',
     '/services': 'Services & counters',
+    '/admin/tokens': 'Token registry',
   }[pathname] || 'Overview';
   const isOverview = pathname === '/';
   const [tokenForm, setTokenForm] = useState({ customerName: '', counterId: '' });
@@ -140,6 +202,17 @@ function App() {
     }
   }, []);
 
+  const loadAdminTokens = useCallback(async () => {
+    const params = new URLSearchParams({ limit: '100' });
+    if (tokenFilter.code.trim()) params.set('code', tokenFilter.code.trim());
+    if (tokenFilter.status) params.set('status', tokenFilter.status);
+    try {
+      setAdminTokens(await request(`/admin/tokens?${params}`));
+    } catch (error) {
+      setNotice({ type: 'error', text: error.message });
+    }
+  }, [tokenFilter]);
+
   const loadRecommendations = useCallback(async () => {
     const requestId = ++recommendationRequestId.current;
     setRecommendationsLoading(true);
@@ -160,6 +233,13 @@ function App() {
   }, [service]);
 
   useEffect(() => {
+    if (pathname !== '/admin/tokens') return undefined;
+    loadAdminTokens();
+    const interval = window.setInterval(loadAdminTokens, 20000);
+    return () => window.clearInterval(interval);
+  }, [pathname, loadAdminTokens]);
+
+  useEffect(() => {
     const refreshDashboard = () => {
       refresh();
       loadRecommendations();
@@ -177,14 +257,6 @@ function App() {
       socket.disconnect();
     };
   }, [refresh, loadRecommendations]);
-
-  useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get('ticket');
-    if (!code) return;
-    request(`/public/tickets/${encodeURIComponent(code)}`)
-      .then(setTicketReceipt)
-      .catch((error) => setNotice({ type: 'error', text: error.message }));
-  }, []);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -241,6 +313,7 @@ function App() {
       });
       setNotice({ type: 'success', text: status === 'serving' ? `Token #${token.tokenNumber} is now serving` : `Token #${token.tokenNumber} completed` });
       await refresh();
+      if (pathname === '/admin/tokens') await loadAdminTokens();
       await loadRecommendations();
     } catch (error) {
       setNotice({ type: 'error', text: error.message });
@@ -368,6 +441,7 @@ function App() {
             ['Appointments', 'calendar', '/appointments'],
             ['Analytics', 'chart', '/analytics'],
             ['Services & counters', 'users', '/services'],
+            ['Token registry', 'queue', '/admin/tokens'],
           ].map(([label, icon, path]) => (
             <NavLink key={label} to={path} end={path === '/'} aria-label={label} title={label} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
               <Icon name={icon} /><span>{label}</span>
@@ -382,9 +456,9 @@ function App() {
           <p>Slots are ranked using your queue and service history.</p>
         </div>
         <div className="profile">
-          <div className="avatar">OP</div>
-          <div className="profile-copy"><strong>Operations</strong><span>Service manager</span></div>
-          <span className="profile-menu">···</span>
+          <div className="avatar">{auth.user.name.slice(0, 2).toUpperCase()}</div>
+          <div className="profile-copy"><strong>{auth.user.name}</strong><span>Administrator</span></div>
+          <button className="profile-menu" onClick={onSignOut}>Sign out</button>
         </div>
       </aside>
 
@@ -456,6 +530,31 @@ function App() {
                     </table>
                   </div>
                 )}
+              </section>}
+
+              {pathname === '/admin/tokens' && <section className="panel queue-panel">
+                <PanelHeading kicker="ADMINISTRATION" title="Issued tokens" detail={`${adminTokens.length} shown · latest 100`} action={<button className="text-button" onClick={loadAdminTokens}>Refresh <Icon name="refresh" size={14} /></button>} />
+                <form className="token-filter-form" onSubmit={(event) => { event.preventDefault(); loadAdminTokens(); }}>
+                  <label>Ticket code<input value={tokenFilter.code} onChange={(event) => setTokenFilter((current) => ({ ...current, code: event.target.value }))} placeholder="Find an exact ticket code" /></label>
+                  <label>Status<select value={tokenFilter.status} onChange={(event) => setTokenFilter((current) => ({ ...current, status: event.target.value }))}><option value="">All statuses</option>{['waiting', 'serving', 'completed', 'no_show', 'cancelled'].map((status) => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}</select></label>
+                  <button className="subtle-button" type="submit">Apply filters</button>
+                </form>
+                {adminTokens.length ? <div className="table-scroll"><table className="queue-table">
+                  <thead><tr><th>TOKEN</th><th>STUDENT</th><th>SERVICE</th><th>COUNTER</th><th>STATUS</th><th>ISSUED</th><th /></tr></thead>
+                  <tbody>{adminTokens.map((token) => <tr key={token._id}>
+                    <td><strong>#{token.tokenNumber}</strong></td>
+                    <td>{token.userId?.name || token.customerName || 'Walk-in visitor'}</td>
+                    <td>{token.service}</td>
+                    <td>{token.counterId?.code || '—'}</td>
+                    <td><span className={`status-pill ${token.status}`}>{token.status.replace('_', ' ')}</span></td>
+                    <td className="muted-cell">{formatDate(token.createdAt)}</td>
+                    <td className="row-action">{token.status === 'waiting'
+                      ? <button className="small-action" onClick={() => updateToken(token, 'serving')}>Call in</button>
+                      : token.status === 'serving'
+                        ? <button className="small-action complete-action" onClick={() => updateToken(token, 'completed')}>Complete</button>
+                        : null}</td>
+                  </tr>)}</tbody>
+                </table></div> : <EmptyState title="No tokens match" text="Try removing a filter or wait for a student to issue a ticket." />}
               </section>}
 
               {(isOverview || pathname === '/recommendations') && <section className="panel recommendation-panel">
@@ -642,6 +741,215 @@ function App() {
       </div>}
     </div>
   );
+}
+
+function AuthScreen({ onAuthenticated }) {
+  const [mode, setMode] = useState('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request(`/auth/${mode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        body: JSON.stringify({ ...(mode === 'register' ? { name } : {}), email, password }),
+      });
+      onAuthenticated({ token: result.token, user: result.user });
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="auth-page">
+    <section className="auth-card">
+      <a className="brand auth-brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
+      <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT &amp; STAFF ACCESS</div>
+      <h1>{mode === 'register' ? 'Create your student account' : 'Welcome back'}</h1>
+      <p className="auth-description">Sign in to issue queue tickets and keep track of their status.</p>
+      <form className="form-stack" onSubmit={submit}>
+        {mode === 'register' && <label>Full name<input required maxLength={100} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></label>}
+        <label>Email address<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+        <label>Password<input required type="password" minLength={8} maxLength={128} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        <button className="primary-button full-width" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : 'Sign in'}</button>
+      </form>
+      <p className="auth-switch">{mode === 'register' ? 'Already have an account?' : 'New student?'} <button onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'Sign in' : 'Register'}</button></p>
+      <p className="auth-admin-note">Administrator access is provisioned by your system administrator.</p>
+    </section>
+  </div>;
+}
+
+function StudentPortal({ auth, onSignOut }) {
+  const [tokens, setTokens] = useState([]);
+  const [appointments, setAppointments] = useState([]);
+  const [service, setService] = useState(SERVICE_CATALOG[0]);
+  const [customerName, setCustomerName] = useState(auth.user.name);
+  const [appointmentDate, setAppointmentDate] = useState(localDateTime(Date.now() + 60 * 60 * 1000));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [ticket, setTicket] = useState(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [nextTokens, nextAppointments] = await Promise.all([
+        request('/me/tokens'),
+        request('/me/appointments'),
+      ]);
+      setTokens(nextTokens);
+      setAppointments(nextAppointments);
+      setError('');
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  async function issueToken(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const nextTicket = await request('/tokens', {
+        method: 'POST',
+        body: JSON.stringify({ service, customerName: customerName.trim() }),
+      });
+      setTicket({ type: 'token', ...nextTicket });
+      await refresh();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function bookAppointment(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const appointment = await request('/appointments', {
+        method: 'POST',
+        body: JSON.stringify({
+          service,
+          customerName: customerName.trim(),
+          scheduledAt: new Date(appointmentDate).toISOString(),
+        }),
+      });
+      setTicket({ type: 'appointment', ...appointment });
+      await refresh();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="student-page">
+    <header className="student-header">
+      <a className="brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
+      <div className="student-account"><span>{auth.user.name}</span><button className="subtle-button" onClick={onSignOut}>Sign out</button></div>
+    </header>
+    <main className="student-content">
+      <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT PORTAL</div>
+      <h1>Your service tickets</h1>
+      <p className="welcome-subtitle">Issue a queue ticket and check your ticket and appointment status here.</p>
+      {error && <div className="student-error" role="alert">{error}</div>}
+      <section className="panel student-issue-panel">
+        <div className="form-panel-title"><span className="form-icon blue-icon"><Icon name="plus" /></span><div><h2>Get a queue ticket</h2><p>We’ll assign the least busy counter for your service.</p></div></div>
+        <form className="student-issue-form" onSubmit={issueToken}>
+          <label>Your name<input value={customerName} maxLength={100} onChange={(event) => setCustomerName(event.target.value)} required /></label>
+          <label>Service<select value={service} onChange={(event) => setService(event.target.value)}>{SERVICE_CATALOG.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+          <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Issuing…' : 'Issue ticket'}</button>
+        </form>
+      </section>
+      <section className="panel student-issue-panel">
+        <div className="form-panel-title"><span className="form-icon violet-icon"><Icon name="calendar" /></span><div><h2>Book an appointment</h2><p>Choose a time and we’ll find an available counter.</p></div></div>
+        <form className="student-issue-form student-appointment-form" onSubmit={bookAppointment}>
+          <label>Your name<input value={customerName} maxLength={100} onChange={(event) => setCustomerName(event.target.value)} required /></label>
+          <label>Service<select value={service} onChange={(event) => setService(event.target.value)}>{SERVICE_CATALOG.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+          <label>Date &amp; time<input type="datetime-local" min={localDateTime(Date.now())} value={appointmentDate} onChange={(event) => setAppointmentDate(event.target.value)} required /></label>
+          <button className="secondary-button" type="submit" disabled={busy}>{busy ? 'Booking…' : 'Book appointment'}</button>
+        </form>
+      </section>
+      <section className="panel student-list-panel">
+        <PanelHeading kicker="YOUR ACCOUNT" title="My tickets" detail={`${tokens.length} tickets`} action={<button className="text-button" onClick={refresh}>Refresh <Icon name="refresh" size={14} /></button>} />
+        {tokens.length ? <div className="student-ticket-list">{tokens.map((item) => <article className="student-ticket" key={item._id}>
+          <span className={`token-badge ${item.status}`}>{String(item.tokenNumber).padStart(2, '0')}</span>
+          <div className="student-ticket-copy"><strong>Token #{item.tokenNumber} · {item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.createdAt)}</span></div>
+          <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
+          <button className="small-action" onClick={() => setTicket({ type: 'token', ...item })}>View ticket</button>
+        </article>)}</div> : <EmptyState title="No tickets yet" text="Your issued tickets will appear here with live status updates." />}
+      </section>
+      <section className="panel student-list-panel">
+        <PanelHeading kicker="UPCOMING VISITS" title="My appointments" detail={`${appointments.length} appointments`} />
+        {appointments.length ? <div className="student-ticket-list">{appointments.map((item) => <article className="student-ticket" key={item._id}>
+          <span className="appointment-date"><strong>{new Intl.DateTimeFormat(undefined, { day: '2-digit' }).format(new Date(item.scheduledAt))}</strong><span>{new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(item.scheduledAt))}</span></span>
+          <div className="student-ticket-copy"><strong>{item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.scheduledAt)}</span></div>
+          <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
+        </article>)}</div> : <EmptyState title="No appointments" text="Appointments made with your account will appear here." />}
+      </section>
+    </main>
+    {ticket && <div className="qr-overlay" role="presentation" onClick={() => setTicket(null)}>
+      <section className="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="student-ticket-title" onClick={(event) => event.stopPropagation()}>
+        <button className="qr-close" aria-label="Close ticket" onClick={() => setTicket(null)}><Icon name="close" size={18} /></button>
+        <div className="panel-kicker">{ticket.type === 'token' ? 'QUEUE TICKET' : 'APPOINTMENT CONFIRMED'}</div>
+        <h2 id="student-ticket-title">{ticket.type === 'token' ? `Token #${ticket.tokenNumber}` : 'Your appointment is booked'}</h2>
+        <p className="qr-service">{ticket.service}</p>
+        <div className="qr-code-wrap"><QRCodeSVG value={ticketUrl(ticket.publicCode)} size={184} level="M" includeMargin /></div>
+        <div className="qr-details"><span>Status · {ticket.status}</span>{ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}{ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}</div>
+        <p className="qr-caption">Scan the code any time to check this ticket’s public status.</p>
+      </section>
+    </div>}
+  </div>;
+}
+
+function PublicTicketPage({ code }) {
+  const [ticket, setTicket] = useState(null);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    try {
+      setTicket(await request(`/public/tickets/${encodeURIComponent(code)}`));
+      setError('');
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }, [code]);
+
+  useEffect(() => {
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  return <div className="auth-page"><section className="auth-card ticket-status-card">
+    <a className="brand auth-brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
+    <div className="eyebrow"><span className="eyebrow-dot" /> PUBLIC TICKET STATUS</div>
+    {error ? <><h1>Ticket unavailable</h1><p className="auth-error">{error}</p></> : ticket ? <>
+      <h1>{ticket.type === 'token' ? `Token #${ticket.tokenNumber}` : 'Your appointment'}</h1>
+      <p className="auth-description">{ticket.service}</p>
+      <div className="ticket-status-details">
+        <strong className={`status-pill ${ticket.status}`}>{ticket.status.replace('_', ' ')}</strong>
+        {ticket.counter?.name && <span>{ticket.counter.name}{ticket.counter.code ? ` · ${ticket.counter.code}` : ''}</span>}
+        {ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}
+        {ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}
+      </div>
+      <p className="auth-admin-note">Ticket status refreshes automatically.</p>
+    </> : <p className="auth-description">Loading ticket status…</p>}
+  </section></div>;
 }
 
 function StatCard({ label, value, meta, icon, tone }) {

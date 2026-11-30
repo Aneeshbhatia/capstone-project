@@ -6,6 +6,7 @@ const appointmentSchema = new mongoose.Schema({
   counterId: { type: mongoose.Schema.Types.ObjectId, ref: 'Counter', required: true, index: true },
   service: { type: String, required: true, trim: true, index: true },
   customerName: { type: String, required: true, trim: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   scheduledAt: { type: Date, required: true, index: true },
   status: {
     type: String,

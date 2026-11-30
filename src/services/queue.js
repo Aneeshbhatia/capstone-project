@@ -8,7 +8,9 @@ function dayKey(date) {
   return date.toISOString().slice(0, 10);
 }
 
-async function createToken({ service, customerName = '', counterId, appointmentId = null }) {
+async function createToken({
+  service, customerName = '', counterId, appointmentId = null, userId = null,
+}) {
   const now = new Date();
   let counter;
   if (counterId) {
@@ -52,6 +54,7 @@ async function createToken({ service, customerName = '', counterId, appointmentI
     tokenNumber: sequence.value,
     service,
     customerName,
+    userId,
     appointmentId,
   });
 

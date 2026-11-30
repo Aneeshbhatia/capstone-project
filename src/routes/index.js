@@ -3,6 +3,9 @@ const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const Counter = require('../models/Counter');
 const Token = require('../models/Token');
+const User = require('../models/User');
+const { requireAdmin, requireAuth } = require('../middleware/auth');
+const { createSessionToken, hashPassword, verifyPassword } = require('../services/auth');
 const { createToken, estimateWait } = require('../services/queue');
 const { recommendSlots } = require('../services/recommendations');
 const { publishBoardUpdate } = require('../services/live-board');
@@ -12,7 +15,66 @@ const validId = (id) => mongoose.Types.ObjectId.isValid(id);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const activeAppointmentStatuses = ['booked', 'checked_in'];
 
-router.post('/counters', async (req, res, next) => {
+router.post('/auth/register', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const { password } = body;
+    if (!name || name.length > 100 || email.length > 254
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw fail('A name and valid email address are required');
+    }
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      throw fail('Password must be between 8 and 128 characters');
+    }
+    const user = await User.create({
+      name,
+      email,
+      passwordHash: await hashPassword(password),
+      role: 'student',
+    });
+    const profile = { id: user._id.toString(), name: user.name, email: user.email, role: user.role };
+    res.status(201).json({
+      user: profile,
+      token: createSessionToken(user, process.env.JWT_SECRET),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/auth/login', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const user = await User.findOne({ email }).select('+passwordHash');
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      throw fail('Email or password is incorrect', 401);
+    }
+    const profile = { id: user._id.toString(), name: user.name, email: user.email, role: user.role };
+    res.json({
+      user: profile,
+      token: createSessionToken(user, process.env.JWT_SECRET),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/auth/me', requireAuth, (req, res) => {
+  res.json({
+    user: {
+      id: req.user._id.toString(),
+      name: req.user.name,
+      email: req.user.email,
+      role: req.user.role,
+    },
+  });
+});
+
+router.post('/counters', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const { name, code, services, capacity, avgServiceMinutes } = req.body;
     if (!name || !code) throw fail('name and code are required');
@@ -23,7 +85,7 @@ router.post('/counters', async (req, res, next) => {
   }
 });
 
-router.get('/counters', async (req, res, next) => {
+router.get('/counters', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     res.json(await Counter.find().sort({ name: 1 }).lean());
   } catch (error) {
@@ -31,7 +93,7 @@ router.get('/counters', async (req, res, next) => {
   }
 });
 
-router.patch('/counters/:id', async (req, res, next) => {
+router.patch('/counters/:id', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     if (!validId(req.params.id)) throw fail('Invalid counter id');
     const allowed = ['name', 'code', 'services', 'capacity', 'avgServiceMinutes', 'isActive'];
@@ -60,11 +122,16 @@ router.get('/recommendations', async (req, res, next) => {
   }
 });
 
-router.post('/tokens', async (req, res, next) => {
+router.post('/tokens', requireAuth, async (req, res, next) => {
   try {
     const { service, customerName, counterId } = req.body;
     if (!service || !service.trim()) throw fail('service is required');
-    const token = await createToken({ service: service.trim(), customerName, counterId });
+    const token = await createToken({
+      service: service.trim(),
+      customerName,
+      counterId,
+      userId: req.user._id,
+    });
     const estimate = await estimateWait(
       await Counter.findById(token.counterId).lean(),
       token.service,
@@ -118,7 +185,60 @@ router.get('/public/tickets/:code', async (req, res, next) => {
   }
 });
 
-router.get('/board', async (req, res, next) => {
+router.get('/me/tokens', requireAuth, async (req, res, next) => {
+  try {
+    const tokens = await Token.find({ userId: req.user._id })
+      .populate('counterId', 'name code')
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    res.json(tokens);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/me/appointments', requireAuth, async (req, res, next) => {
+  try {
+    const appointments = await Appointment.find({ userId: req.user._id })
+      .populate('counterId', 'name code')
+      .sort({ scheduledAt: -1 })
+      .limit(50)
+      .lean();
+    res.json(appointments);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/admin/tokens', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const filter = {};
+    if (req.query.status) {
+      if (!['waiting', 'serving', 'completed', 'no_show', 'cancelled'].includes(req.query.status)) {
+        throw fail('Invalid token status');
+      }
+      filter.status = req.query.status;
+    }
+    if (req.query.code) filter.publicCode = req.query.code;
+    if (req.query.service) filter.service = req.query.service;
+    const limit = Number(req.query.limit) || 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw fail('limit must be between 1 and 100');
+    }
+    const tokens = await Token.find(filter)
+      .populate('counterId', 'name code')
+      .populate('userId', 'name email')
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean();
+    res.json(tokens);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/board', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -148,7 +268,7 @@ router.get('/board', async (req, res, next) => {
   }
 });
 
-router.patch('/tokens/:id/status', async (req, res, next) => {
+router.patch('/tokens/:id/status', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     if (!validId(req.params.id)) throw fail('Invalid token id');
     const { status } = req.body;
@@ -186,7 +306,7 @@ router.patch('/tokens/:id/status', async (req, res, next) => {
   }
 });
 
-router.get('/appointments', async (req, res, next) => {
+router.get('/appointments', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const filter = {};
     if (req.query.status) {
@@ -222,7 +342,7 @@ router.get('/appointments', async (req, res, next) => {
   }
 });
 
-router.post('/appointments', async (req, res, next) => {
+router.post('/appointments', requireAuth, async (req, res, next) => {
   try {
     const { service, customerName, scheduledAt, counterId } = req.body;
     const date = new Date(scheduledAt);
@@ -260,6 +380,7 @@ router.post('/appointments', async (req, res, next) => {
       counterId: counter._id,
       service,
       customerName,
+      userId: req.user._id,
       scheduledAt: selectedDate,
     });
     const confirmed = await Appointment.findById(appointment._id)
@@ -276,7 +397,7 @@ router.post('/appointments', async (req, res, next) => {
   }
 });
 
-router.post('/appointments/:id/check-in', async (req, res, next) => {
+router.post('/appointments/:id/check-in', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     if (!validId(req.params.id)) throw fail('Invalid appointment id');
     const appointment = await Appointment.findById(req.params.id);
@@ -287,6 +408,7 @@ router.post('/appointments/:id/check-in', async (req, res, next) => {
       customerName: appointment.customerName,
       counterId: appointment.counterId,
       appointmentId: appointment._id,
+      userId: appointment.userId,
     });
     appointment.status = 'checked_in';
     appointment.tokenId = token._id;
@@ -297,7 +419,7 @@ router.post('/appointments/:id/check-in', async (req, res, next) => {
   }
 });
 
-router.post('/appointments/:id/no-show', async (req, res, next) => {
+router.post('/appointments/:id/no-show', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     if (!validId(req.params.id)) throw fail('Invalid appointment id');
     const appointment = await Appointment.findById(req.params.id);
@@ -323,7 +445,7 @@ router.post('/appointments/:id/no-show', async (req, res, next) => {
   }
 });
 
-router.get('/analytics', async (req, res, next) => {
+router.get('/analytics', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const to = req.query.to ? new Date(req.query.to) : new Date();
     const from = req.query.from ? new Date(req.query.from) : new Date(to.getTime() - 7 * 86400000);
