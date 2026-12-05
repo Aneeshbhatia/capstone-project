@@ -136,7 +136,24 @@ router.post('/tokens', requireAuth, async (req, res, next) => {
       await Counter.findById(token.counterId).lean(),
       token.service,
     );
-    res.status(201).json({ ...token.toObject(), ...estimate });
+    const startOfDay = new Date(token.createdAt);
+    startOfDay.setHours(0, 0, 0, 0);
+    const queuePosition = await Token.countDocuments({
+      counterId: token.counterId,
+      status: 'waiting',
+      createdAt: { $gte: startOfDay },
+      $or: [
+        { createdAt: { $lt: token.createdAt } },
+        { createdAt: token.createdAt, _id: { $lte: token._id } },
+      ],
+    });
+    const counter = await Counter.findById(token.counterId).select('name code').lean();
+    res.status(201).json({
+      ...token.toObject(),
+      ...estimate,
+      counter: { name: counter.name, code: counter.code },
+      queuePosition,
+    });
   } catch (error) {
     next(error);
   }
@@ -333,6 +350,7 @@ router.get('/appointments', requireAuth, requireAdmin, async (req, res, next) =>
     }
     const appointments = await Appointment.find(filter)
       .populate('counterId', 'name code')
+      .populate('userId', 'name email')
       .sort({ scheduledAt: 1 })
       .limit(limit)
       .lean();
@@ -439,6 +457,40 @@ router.post('/appointments/:id/no-show', requireAuth, requireAdmin, async (req, 
       );
     }
     publishBoardUpdate({ type: 'appointment.no_show', counterId: appointment.counterId.toString() });
+    res.json(appointment);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/appointments/:id/complete', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    if (!validId(req.params.id)) throw fail('Invalid appointment id');
+    const appointment = await Appointment.findById(req.params.id);
+    if (!appointment) throw fail('Appointment not found', 404);
+    if (!['booked', 'checked_in'].includes(appointment.status)) {
+      throw fail(`Appointment is ${appointment.status}`, 409);
+    }
+    if (appointment.status === 'booked' && appointment.scheduledAt > new Date()) {
+      throw fail('An appointment cannot be completed before its scheduled time', 409);
+    }
+
+    appointment.status = 'completed';
+    await appointment.save();
+    if (appointment.tokenId) {
+      const token = await Token.findOne({
+        _id: appointment.tokenId,
+        status: { $in: ['waiting', 'serving'] },
+      });
+      if (token) {
+        const now = new Date();
+        token.status = 'completed';
+        token.completedAt = now;
+        if (!token.startedAt) token.startedAt = now;
+        await token.save();
+      }
+    }
+    publishBoardUpdate({ type: 'appointment.completed', counterId: appointment.counterId.toString() });
     res.json(appointment);
   } catch (error) {
     next(error);

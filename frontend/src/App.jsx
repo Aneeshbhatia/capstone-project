@@ -185,7 +185,7 @@ function Dashboard({ auth, onSignOut }) {
         request('/counters'),
         request('/board'),
         request('/analytics'),
-        request('/appointments?status=booked&limit=8'),
+        request('/appointments?limit=8'),
       ]);
       if (requestId !== dashboardRequestId.current) return;
       setCounters(nextCounters);
@@ -399,9 +399,12 @@ function Dashboard({ auth, onSignOut }) {
         const result = await request(`/appointments/${appointment._id}/check-in`, { method: 'POST' });
         setTicketReceipt({ type: 'token', ...result.token });
         setNotice({ type: 'success', text: `Checked in · token #${result.token.tokenNumber} issued` });
-      } else {
+      } else if (action === 'no-show') {
         await request(`/appointments/${appointment._id}/no-show`, { method: 'POST' });
         setNotice({ type: 'success', text: `${appointment.customerName} marked as a no-show` });
+      } else if (action === 'complete') {
+        await request(`/appointments/${appointment._id}/complete`, { method: 'POST' });
+        setNotice({ type: 'success', text: `${appointment.customerName}’s appointment completed` });
       }
       await refresh();
       await loadRecommendations();
@@ -591,9 +594,24 @@ function Dashboard({ auth, onSignOut }) {
                 {appointments.length ? <div className="appointment-list">{appointments.map((appointment) => (
                   <div className="appointment-row" key={appointment._id}>
                     <div className="appointment-date"><strong>{new Intl.DateTimeFormat(undefined, { day: '2-digit' }).format(new Date(appointment.scheduledAt))}</strong><span>{new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(appointment.scheduledAt))}</span></div>
-                    <div className="appointment-copy"><strong>{appointment.customerName}</strong><span>{appointment.service} · {appointment.counterId?.name || 'Assigned counter'}</span></div>
+                    <div className="appointment-copy"><strong>{appointment.userId?.name || appointment.customerName}</strong><span>{appointment.service} · {appointment.counterId?.name || 'Assigned counter'}{appointment.userId?.email ? ` · ${appointment.userId.email}` : ''}</span></div>
                     <span className="appointment-time">{formatTime(appointment.scheduledAt)}</span>
-                    <div className="appointment-actions"><button title="Check in" aria-label={`Check in ${appointment.customerName}`} onClick={() => appointmentAction(appointment, 'check-in')}><Icon name="check" size={15} /></button><button className="no-show-button" title={new Date(appointment.scheduledAt) > new Date() ? 'Available after appointment time' : 'Mark no-show'} aria-label={`Mark ${appointment.customerName} no-show`} disabled={new Date(appointment.scheduledAt) > new Date()} onClick={() => appointmentAction(appointment, 'no-show')}><Icon name="close" size={15} /></button></div>
+                    <div className="appointment-actions">
+                      {appointment.status === 'booked'
+                        ? <button title="Check in" aria-label={`Check in ${appointment.customerName}`} onClick={() => appointmentAction(appointment, 'check-in')}><Icon name="check" size={15} /></button>
+                        : null}
+                      {appointment.status === 'checked_in'
+                        ? <button className="complete-appointment-button" title="Complete appointment" aria-label={`Complete ${appointment.customerName}`} onClick={() => appointmentAction(appointment, 'complete')}><Icon name="check" size={15} /> Complete</button>
+                        : null}
+                      {appointment.status === 'booked'
+                        ? <>
+                          {new Date(appointment.scheduledAt) <= new Date()
+                            ? <button className="complete-appointment-button" title="Complete appointment" aria-label={`Complete ${appointment.customerName}`} onClick={() => appointmentAction(appointment, 'complete')}><Icon name="check" size={15} /> Complete</button>
+                            : null}
+                          <button className="no-show-button" title={new Date(appointment.scheduledAt) > new Date() ? 'Available after appointment time' : 'Mark no-show'} aria-label={`Mark ${appointment.customerName} no-show`} disabled={new Date(appointment.scheduledAt) > new Date()} onClick={() => appointmentAction(appointment, 'no-show')}><Icon name="close" size={15} /></button>
+                        </>
+                        : null}
+                    </div>
                   </div>
                 ))}</div> : <EmptyState title="No upcoming appointments" text="Booked appointments will show up here." />}
               </section>}
@@ -745,6 +763,7 @@ function Dashboard({ auth, onSignOut }) {
 
 function AuthScreen({ onAuthenticated }) {
   const [mode, setMode] = useState('login');
+  const [accountType, setAccountType] = useState('student');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -760,6 +779,10 @@ function AuthScreen({ onAuthenticated }) {
         method: 'POST',
         body: JSON.stringify({ ...(mode === 'register' ? { name } : {}), email, password }),
       });
+      const expectedRole = accountType === 'staff' ? 'admin' : 'student';
+      if (result.user.role !== expectedRole) {
+        throw new Error(`This account is registered for the ${result.user.role === 'admin' ? 'staff' : 'student'} portal. Choose the matching sign-in option.`);
+      }
       onAuthenticated({ token: result.token, user: result.user });
     } catch (requestError) {
       setError(requestError.message);
@@ -768,34 +791,68 @@ function AuthScreen({ onAuthenticated }) {
     }
   }
 
-  return <div className="auth-page">
-    <section className="auth-card">
-      <a className="brand auth-brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
-      <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT &amp; STAFF ACCESS</div>
-      <h1>{mode === 'register' ? 'Create your student account' : 'Welcome back'}</h1>
-      <p className="auth-description">Sign in to issue queue tickets and keep track of their status.</p>
-      <form className="form-stack" onSubmit={submit}>
-        {mode === 'register' && <label>Full name<input required maxLength={100} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></label>}
-        <label>Email address<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-        <label>Password<input required type="password" minLength={8} maxLength={128} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-        {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="primary-button full-width" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : 'Sign in'}</button>
-      </form>
-      <p className="auth-switch">{mode === 'register' ? 'Already have an account?' : 'New student?'} <button onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'Sign in' : 'Register'}</button></p>
-      <p className="auth-admin-note">Administrator access is provisioned by your system administrator.</p>
-    </section>
+  function chooseAccountType(type) {
+    setAccountType(type);
+    if (type === 'staff') setMode('login');
+    setError('');
+  }
+
+  return <div className="auth-page auth-workspace">
+    <div className="auth-layout">
+      <section className="auth-intro">
+        <a className="brand auth-brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
+        <div className="eyebrow"><span className="eyebrow-dot" /> SIMPLE, CLEAR SERVICE</div>
+        <h1>Spend less time waiting.</h1>
+        <p>Manage your place in the queue, plan visits, and get updates from one calm, simple portal.</p>
+        <ul className="auth-benefits">
+          <li><span><Icon name="check" size={15} /></span> Keep tickets and appointments together</li>
+          <li><span><Icon name="clock" size={15} /></span> Check your queue status at a glance</li>
+          <li><span><Icon name="calendar" size={15} /></span> Find a better time for your visit</li>
+        </ul>
+        <div className="auth-intro-footer">A smoother visit starts here.</div>
+      </section>
+      <section className="auth-card">
+        <div className="auth-card-heading">
+          <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT &amp; STAFF ACCESS</div>
+          <h2>{mode === 'register' ? 'Create your account' : 'Welcome back'}</h2>
+          <p className="auth-description">{mode === 'register' ? 'Create a student account to manage your visits.' : 'Choose your portal, then sign in to continue.'}</p>
+        </div>
+        <div className="auth-role-picker" aria-label="Choose your portal">
+          <button type="button" className={`auth-role-option ${accountType === 'student' ? 'selected' : ''}`} aria-pressed={accountType === 'student'} onClick={() => chooseAccountType('student')}>
+            <span className="auth-role-icon"><Icon name="users" /></span><span><strong>Student</strong><small>Tickets &amp; appointments</small></span>
+          </button>
+          <button type="button" className={`auth-role-option ${accountType === 'staff' ? 'selected' : ''}`} aria-pressed={accountType === 'staff'} onClick={() => chooseAccountType('staff')}>
+            <span className="auth-role-icon"><Icon name="grid" /></span><span><strong>Staff</strong><small>Service operations</small></span>
+          </button>
+        </div>
+        <form className="form-stack" onSubmit={submit}>
+          {mode === 'register' && <label>Full name<input required maxLength={100} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></label>}
+          <label>Email address<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label>Password<input required type="password" minLength={8} maxLength={128} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <button className="primary-button full-width" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create student account' : `Sign in as ${accountType}`}</button>
+        </form>
+        {accountType === 'student'
+          ? <p className="auth-switch">{mode === 'register' ? 'Already have an account?' : 'New to Queuewise?'} <button type="button" onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'Sign in' : 'Create student account'}</button></p>
+          : <p className="auth-admin-note">Staff accounts are provided by your administrator. Registration is for students.</p>}
+      </section>
+    </div>
   </div>;
 }
 
 function StudentPortal({ auth, onSignOut }) {
   const [tokens, setTokens] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState(null);
   const [service, setService] = useState(SERVICE_CATALOG[0]);
   const [customerName, setCustomerName] = useState(auth.user.name);
   const [appointmentDate, setAppointmentDate] = useState(localDateTime(Date.now() + 60 * 60 * 1000));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [ticket, setTicket] = useState(null);
+  const [resolutionNotice, setResolutionNotice] = useState(null);
+  const previousStatuses = useRef(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -803,11 +860,40 @@ function StudentPortal({ auth, onSignOut }) {
         request('/me/tokens'),
         request('/me/appointments'),
       ]);
+      const currentStatuses = new Map([
+        ...nextTokens.map((item) => [`token:${item._id}`, item.status]),
+        ...nextAppointments.map((item) => [`appointment:${item._id}`, item.status]),
+      ]);
+      if (previousStatuses.current) {
+        const resolvedToken = nextTokens.find((item) => (
+          item.status === 'completed'
+          && previousStatuses.current.get(`token:${item._id}`) !== 'completed'
+        ));
+        const resolvedAppointment = nextAppointments.find((item) => (
+          item.status === 'completed'
+          && previousStatuses.current.get(`appointment:${item._id}`) !== 'completed'
+        ));
+        if (resolvedToken) {
+          setResolutionNotice({
+            id: `token:${resolvedToken._id}`,
+            message: `Your query for ${resolvedToken.service} has been resolved by staff.`,
+          });
+        } else if (resolvedAppointment) {
+          setResolutionNotice({
+            id: `appointment:${resolvedAppointment._id}`,
+            message: `Your ${resolvedAppointment.service} appointment has been completed by staff.`,
+          });
+        }
+      }
+      previousStatuses.current = currentStatuses;
       setTokens(nextTokens);
       setAppointments(nextAppointments);
+      setLastUpdated(new Date());
       setError('');
     } catch (requestError) {
       setError(requestError.message);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -857,16 +943,28 @@ function StudentPortal({ auth, onSignOut }) {
     }
   }
 
+  const activeTickets = tokens.filter((item) => ['waiting', 'serving'].includes(item.status)).length;
+  const upcomingAppointments = appointments.filter((item) => (
+    ['booked', 'checked_in'].includes(item.status) && new Date(item.scheduledAt) >= new Date()
+  )).length;
+
   return <div className="student-page">
     <header className="student-header">
-      <a className="brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
-      <div className="student-account"><span>{auth.user.name}</span><button className="subtle-button" onClick={onSignOut}>Sign out</button></div>
+      <a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
+      <div className="student-account"><span className="student-avatar">{auth.user.name.slice(0, 1).toUpperCase()}</span><span className="student-account-name">{auth.user.name}<small>Student account</small></span><button className="subtle-button" onClick={onSignOut}>Sign out</button></div>
     </header>
     <main className="student-content">
-      <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT PORTAL</div>
-      <h1>Your service tickets</h1>
-      <p className="welcome-subtitle">Issue a queue ticket and check your ticket and appointment status here.</p>
+      <section className="student-welcome">
+        <div><div className="eyebrow"><span className="eyebrow-dot" /> STUDENT PORTAL</div><h1>Welcome, {auth.user.name.split(' ')[0]}</h1><p className="welcome-subtitle">Everything for your next visit, all in one place.</p></div>
+        <div className="student-refresh"><span>{lastUpdated ? `Updated ${formatTime(lastUpdated)}` : 'Your visits at a glance'}</span><button className="subtle-button" onClick={refresh} disabled={loading}><Icon name="refresh" size={15} /> Refresh</button></div>
+      </section>
       {error && <div className="student-error" role="alert">{error}</div>}
+      <section className="student-summary" aria-label="Your activity summary">
+        <article className="student-summary-card"><span className="student-summary-icon blue-icon"><Icon name="queue" /></span><div><strong>{activeTickets}</strong><span>Active tickets</span></div></article>
+        <article className="student-summary-card"><span className="student-summary-icon violet-icon"><Icon name="calendar" /></span><div><strong>{upcomingAppointments}</strong><span>Upcoming visits</span></div></article>
+        <article className="student-summary-card"><span className="student-summary-icon green-icon"><Icon name="check" /></span><div><strong>{tokens.length + appointments.length}</strong><span>Total bookings</span></div></article>
+      </section>
+      <section className="student-actions-grid">
       <section className="panel student-issue-panel">
         <div className="form-panel-title"><span className="form-icon blue-icon"><Icon name="plus" /></span><div><h2>Get a queue ticket</h2><p>We’ll assign the least busy counter for your service.</p></div></div>
         <form className="student-issue-form" onSubmit={issueToken}>
@@ -884,24 +982,36 @@ function StudentPortal({ auth, onSignOut }) {
           <button className="secondary-button" type="submit" disabled={busy}>{busy ? 'Booking…' : 'Book appointment'}</button>
         </form>
       </section>
+      </section>
       <section className="panel student-list-panel">
-        <PanelHeading kicker="YOUR ACCOUNT" title="My tickets" detail={`${tokens.length} tickets`} action={<button className="text-button" onClick={refresh}>Refresh <Icon name="refresh" size={14} /></button>} />
+        <PanelHeading kicker="YOUR ACCOUNT" title="My tickets" detail={`${tokens.length} ${tokens.length === 1 ? 'ticket' : 'tickets'}`} />
         {tokens.length ? <div className="student-ticket-list">{tokens.map((item) => <article className="student-ticket" key={item._id}>
           <span className={`token-badge ${item.status}`}>{String(item.tokenNumber).padStart(2, '0')}</span>
           <div className="student-ticket-copy"><strong>Token #{item.tokenNumber} · {item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.createdAt)}</span></div>
-          <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
+          <div className="student-ticket-status">
+            <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
+            {item.status === 'completed' && <span className="student-resolution-copy">Your query has been resolved.</span>}
+          </div>
           <button className="small-action" onClick={() => setTicket({ type: 'token', ...item })}>View ticket</button>
-        </article>)}</div> : <EmptyState title="No tickets yet" text="Your issued tickets will appear here with live status updates." />}
+        </article>)}</div> : <EmptyState title={loading ? 'Loading tickets…' : 'No tickets yet'} text={loading ? 'Getting your latest activity.' : 'Your issued tickets will appear here with live status updates.'} />}
       </section>
       <section className="panel student-list-panel">
         <PanelHeading kicker="UPCOMING VISITS" title="My appointments" detail={`${appointments.length} appointments`} />
         {appointments.length ? <div className="student-ticket-list">{appointments.map((item) => <article className="student-ticket" key={item._id}>
           <span className="appointment-date"><strong>{new Intl.DateTimeFormat(undefined, { day: '2-digit' }).format(new Date(item.scheduledAt))}</strong><span>{new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(item.scheduledAt))}</span></span>
           <div className="student-ticket-copy"><strong>{item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.scheduledAt)}</span></div>
-          <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
-        </article>)}</div> : <EmptyState title="No appointments" text="Appointments made with your account will appear here." />}
+          <div className="student-ticket-status">
+            <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
+            {item.status === 'completed' && <span className="student-resolution-copy">Your appointment is complete.</span>}
+          </div>
+        </article>)}</div> : <EmptyState title={loading ? 'Loading appointments…' : 'No appointments yet'} text={loading ? 'Getting your latest activity.' : 'Appointments made with your account will appear here.'} />}
       </section>
     </main>
+    {resolutionNotice && <div className="student-resolution-banner" role="status">
+      <span className="student-resolution-icon"><Icon name="check" size={17} /></span>
+      <span>{resolutionNotice.message}</span>
+      <button type="button" aria-label="Dismiss update" onClick={() => setResolutionNotice(null)}><Icon name="close" size={15} /></button>
+    </div>}
     {ticket && <div className="qr-overlay" role="presentation" onClick={() => setTicket(null)}>
       <section className="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="student-ticket-title" onClick={(event) => event.stopPropagation()}>
         <button className="qr-close" aria-label="Close ticket" onClick={() => setTicket(null)}><Icon name="close" size={18} /></button>
@@ -909,7 +1019,14 @@ function StudentPortal({ auth, onSignOut }) {
         <h2 id="student-ticket-title">{ticket.type === 'token' ? `Token #${ticket.tokenNumber}` : 'Your appointment is booked'}</h2>
         <p className="qr-service">{ticket.service}</p>
         <div className="qr-code-wrap"><QRCodeSVG value={ticketUrl(ticket.publicCode)} size={184} level="M" includeMargin /></div>
-        <div className="qr-details"><span>Status · {ticket.status}</span>{ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}{ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}</div>
+        <div className="qr-details">
+          <span>Status · {ticket.status}</span>
+          {ticket.counter?.name && <span>Counter · {ticket.counter.name}{ticket.counter.code ? ` (${ticket.counter.code})` : ''}</span>}
+          {ticket.queuePosition != null && <span>You’re number {ticket.queuePosition} in line</span>}
+          {ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}
+          {ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}
+          {ticket.status === 'completed' && <strong className="ticket-resolution-message">Your query has been resolved by staff.</strong>}
+        </div>
         <p className="qr-caption">Scan the code any time to check this ticket’s public status.</p>
       </section>
     </div>}

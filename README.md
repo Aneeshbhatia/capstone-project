@@ -26,7 +26,7 @@ All API routes are under `/api`.
 | `POST` | `/counters` | Create a counter (`name`, `code`, optional `services`, `capacity`, `avgServiceMinutes`) |
 | `GET` | `/counters` | List counters |
 | `PATCH` | `/counters/:id` | Update counter configuration |
-| `POST` | `/tokens` | Signed-in student issues a live token (`service`, optional `customerName` and `counterId`); response includes estimated wait |
+| `POST` | `/tokens` | Signed-in student issues a live token (`service`, optional `customerName` and `counterId`); response includes assigned counter, queue position, and estimated wait |
 | `GET` | `/me/tokens` | List the signed-in student's latest 50 tickets |
 | `GET` | `/me/appointments` | List the signed-in student's latest 50 appointments |
 | `GET` | `/admin/tokens?status=&code=&service=&limit=` | Administrator-only token registry (latest 100 by default; exact code/service/status filters) |

@@ -167,6 +167,7 @@ h1 { margin: 11px 0 5px; color: #1c2a43; font: 700 25px 'Segoe UI', Arial, sans-
 .appointment-actions button { display: grid; width: 24px; height: 24px; place-items: center; border: 1px solid #dcefe5; border-radius: 6px; color: #34966d; background: #f5fbf7; }
 .appointment-actions button:hover { background: #e8f7ef; }
 .appointment-actions .no-show-button { color: #ad7c55; border-color: #f2e7db; background: #fffaf5; }
+.appointment-actions .complete-appointment-button { width: auto; grid-auto-flow: column; gap: 4px; padding: 0 7px; font-size: 8px; font-weight: 700; }
 
 .issue-panel, .booking-panel { padding: 17px 18px; }
 .form-panel-title { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
@@ -294,6 +295,96 @@ h1 { margin: 11px 0 5px; color: #1c2a43; font: 700 25px 'Segoe UI', Arial, sans-
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
+.auth-workspace { min-height: 100vh; padding: 48px; background: radial-gradient(ellipse at 18% 20%, #294274 0, transparent 38%), linear-gradient(135deg, #101c34, #172b4d 58%, #213b69); }
+.auth-layout { display: grid; width: min(100%, 1060px); grid-template-columns: minmax(0, 1fr) minmax(380px, 450px); align-items: center; gap: clamp(40px, 8vw, 110px); margin: auto; }
+.auth-intro { color: #fff; }
+.auth-intro .auth-brand { margin: 0 0 70px; color: #fff; }
+.auth-intro > .eyebrow { color: #b6c4df; }
+.auth-intro > h1 { max-width: 470px; margin: 18px 0 14px; color: #fff; font-size: clamp(38px, 5vw, 56px); line-height: 1.08; letter-spacing: -1.8px; }
+.auth-intro > p { max-width: 440px; margin: 0; color: #b7c4da; font-size: 15px; line-height: 1.75; }
+.auth-benefits { display: grid; gap: 16px; margin: 35px 0 0; padding: 0; list-style: none; color: #e0e7f4; font-size: 12px; }
+.auth-benefits li { display: flex; align-items: center; gap: 11px; }
+.auth-benefits li > span { display: grid; width: 27px; height: 27px; place-items: center; border: 1px solid #ffffff25; border-radius: 8px; color: #a9bcff; background: #ffffff0d; }
+.auth-intro-footer { margin-top: 65px; color: #8ea1c1; font-size: 10px; letter-spacing: .4px; }
+.auth-workspace .auth-card { width: 100%; padding: 34px; border: 1px solid #ffffff80; border-radius: 18px; box-shadow: 0 24px 70px #080f1f45; }
+.auth-card-heading h2 { margin: 12px 0 6px; color: #1c2a43; font-size: 25px; letter-spacing: -.6px; }
+.auth-card-heading .auth-description { margin-bottom: 20px; }
+.auth-role-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 20px; }
+.auth-role-option { display: flex; min-width: 0; align-items: center; gap: 9px; padding: 11px 9px; border: 1px solid #e6ebf3; border-radius: 9px; color: #68778e; background: #fff; text-align: left; transition: .16s ease; }
+.auth-role-option:hover { border-color: #b9c8f7; background: #fafbff; }
+.auth-role-option.selected { border-color: #7893ed; color: #355acb; background: #f5f7ff; box-shadow: 0 0 0 2px #edf1ff; }
+.auth-role-icon { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border-radius: 8px; color: #5674d5; background: #edf2ff; }
+.auth-role-option > span:last-child { display: grid; min-width: 0; gap: 4px; }
+.auth-role-option strong { color: #2e3e5a; font-size: 11px; }
+.auth-role-option small { overflow: hidden; color: #8b97a9; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.auth-workspace .auth-switch { margin-top: 17px; }
+.auth-workspace .auth-admin-note { margin-top: 17px; }
+
+.student-header { height: 72px; padding-right: max(24px, calc((100vw - 1120px) / 2)); padding-left: max(24px, calc((100vw - 1120px) / 2)); }
+.student-account { gap: 10px; }
+.student-avatar { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 50%; color: #4667d3; background: #edf2ff; font-size: 13px; font-weight: 700; }
+.student-account-name { display: grid; gap: 3px; color: #36455e; font-size: 11px; font-weight: 600; }
+.student-account-name small { color: #9aa5b5; font-size: 9px; font-weight: 400; }
+.student-account .subtle-button { margin-left: 9px; padding: 0 12px; }
+.student-content { max-width: 1120px; gap: 18px; padding-top: 34px; }
+.student-welcome { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 2px; }
+.student-welcome h1 { margin: 10px 0 5px; font-size: 29px; }
+.student-welcome .welcome-subtitle { margin: 0; }
+.student-refresh { display: flex; align-items: center; gap: 12px; color: #929eb0; font-size: 10px; }
+.student-refresh .subtle-button { padding: 0 11px; }
+.student-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+.student-summary-card { display: flex; min-height: 87px; align-items: center; gap: 13px; padding: 16px 18px; border: 1px solid #e6ebf3; border-radius: 13px; background: #fff; box-shadow: 0 4px 18px #17253f08; }
+.student-summary-icon { display: grid; width: 39px; height: 39px; flex: 0 0 auto; place-items: center; border-radius: 11px; }
+.student-summary-card > div { display: grid; gap: 4px; }
+.student-summary-card strong { color: #24334d; font-size: 22px; line-height: 1; }
+.student-summary-card > div > span { color: #8290a6; font-size: 10px; }
+.green-icon { color: #27a978; background: #e9f8f1; }
+.student-actions-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 16px; }
+.student-issue-panel, .student-list-panel { min-width: 0; border-radius: 13px; box-shadow: 0 4px 18px #17253f08; }
+.student-issue-panel { padding: 20px; }
+.student-issue-panel .form-panel-title { margin-bottom: 20px; }
+.student-issue-form, .student-appointment-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.student-issue-form label { gap: 7px; font-size: 10px; }
+.student-issue-form input, .student-issue-form select { height: 41px; font-size: 11px; }
+.student-issue-form > button { grid-column: 1 / -1; min-height: 40px; margin-top: 2px; }
+.student-list-panel { padding: 20px; }
+.student-ticket { gap: 11px; }
+.student-ticket .status-pill { flex: 0 0 auto; }
+.student-ticket .small-action { flex: 0 0 auto; }
+.student-content > .student-error { margin: 0; }
+
+@media (max-width: 760px) {
+  .auth-workspace { padding: 28px 20px; }
+  .auth-layout { max-width: 500px; grid-template-columns: 1fr; gap: 25px; }
+  .auth-intro .auth-brand { margin-bottom: 30px; }
+  .auth-intro > h1 { max-width: 450px; margin-top: 12px; font-size: 36px; }
+  .auth-intro > p { font-size: 13px; }
+  .auth-benefits { display: none; }
+  .auth-intro-footer { display: none; }
+  .student-content { padding-top: 27px; }
+  .student-actions-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 620px) {
+  .auth-workspace { padding: 22px 14px; }
+  .auth-workspace .auth-card { padding: 25px 20px; }
+  .auth-intro > h1 { font-size: 31px; }
+  .auth-role-option { gap: 7px; padding: 9px 7px; }
+  .auth-role-icon { width: 28px; height: 28px; }
+  .student-header { padding: 0 14px; }
+  .student-account { gap: 7px; }
+  .student-account-name { font-size: 10px; }
+  .student-account .subtle-button { margin-left: 3px; padding: 0 8px; }
+  .student-welcome { align-items: flex-start; flex-direction: column; }
+  .student-welcome h1 { font-size: 24px; }
+  .student-refresh { width: 100%; justify-content: space-between; }
+  .student-summary { gap: 8px; }
+  .student-summary-card { min-height: 77px; gap: 8px; padding: 11px 9px; }
+  .student-summary-icon { width: 30px; height: 30px; }
+  .student-summary-card strong { font-size: 18px; }
+  .student-summary-card > div > span { font-size: 8px; }
+}
+
 .auth-page { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: linear-gradient(135deg, #f8faff, #eef2fa); }
 .auth-card { width: min(100%, 430px); padding: 34px; border: 1px solid #e6ebf3; border-radius: 16px; background: #fff; box-shadow: 0 16px 50px #17253f12; }
 .auth-brand { margin-bottom: 36px; padding: 0; color: var(--ink); }
@@ -325,6 +416,14 @@ h1 { margin: 11px 0 5px; color: #1c2a43; font: 700 25px 'Segoe UI', Arial, sans-
 .student-ticket-copy strong { overflow: hidden; color: #394963; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .student-ticket-copy span { color: #97a2b1; font-size: 10px; }
 .student-ticket .appointment-date { flex: 0 0 auto; }
+.student-ticket-status { display: grid; justify-items: end; gap: 5px; flex: 0 0 auto; }
+.student-resolution-copy { color: #32946e; font-size: 9px; font-weight: 600; }
+.student-resolution-banner { position: fixed; right: 24px; bottom: 24px; z-index: 5; display: flex; max-width: min(460px, calc(100vw - 32px)); align-items: center; gap: 11px; padding: 14px 16px; border: 1px solid #cfeada; border-radius: 12px; color: #276b4b; background: #f3fbf6; box-shadow: 0 12px 32px #17253f1a; font-size: 12px; line-height: 1.5; animation: resolution-enter .24s ease-out; }
+.student-resolution-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: 9px; color: #218557; background: #dff4e8; }
+.student-resolution-banner button { display: grid; flex: 0 0 auto; margin-left: auto; padding: 3px; border: 0; color: #6f9c82; background: transparent; }
+.student-resolution-banner button:hover { color: #276b4b; }
+@keyframes resolution-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.ticket-resolution-message { color: #278456; font-size: 12px; }
 .student-error { padding: 12px 14px; border: 1px solid #f4d8d8; border-radius: 8px; background: #fff6f5; }
 .ticket-status-details { display: grid; justify-items: center; gap: 12px; color: #748198; font-size: 12px; }
 .ticket-status-card .auth-admin-note { text-align: center; }
@@ -344,6 +443,8 @@ h1 { margin: 11px 0 5px; color: #1c2a43; font: 700 25px 'Segoe UI', Arial, sans-
   .student-ticket { flex-wrap: wrap; gap: 8px; }
   .student-ticket-copy { flex-basis: calc(100% - 50px); }
   .student-ticket .small-action { margin-left: auto; }
+  .student-ticket-status { margin-left: 42px; justify-items: start; }
+  .student-resolution-banner { right: 12px; bottom: 12px; }
 }
 
 .last-updated { color: #97a2b3; font-size: 10px; white-space: nowrap; }
