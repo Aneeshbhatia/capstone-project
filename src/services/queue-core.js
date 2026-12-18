@@ -1,8 +1,7 @@
 const Token = require('../models/Token');
 
 async function averageServiceMinutes(counter, service, at = new Date()) {
-  const since = new Date(at);
-  since.setDate(since.getDate() - 30);
+  const since = new Date(at.getTime() - 30 * 86400000);
   const [history] = await Token.aggregate([
     {
       $match: {
@@ -21,35 +20,59 @@ async function averageServiceMinutes(counter, service, at = new Date()) {
     : counter.avgServiceMinutes;
 }
 
-function calculateWait(activeTokens, average, capacity, at = new Date()) {
-  const inServiceWork = activeTokens
-    .filter((token) => token.status === 'serving')
-    .reduce((total, token) => {
+function calculateWait(activeTokens, averages, capacity, at = new Date()) {
+  const serviceAverage = (token) => {
+    if (typeof averages === 'function') return averages(token.service);
+    if (averages instanceof Map) return averages.get(token.service) || averages.get('default') || 0;
+    return averages;
+  };
+  const work = activeTokens.reduce((total, token) => {
+    const average = serviceAverage(token);
+    if (token.status === 'serving') {
       const elapsed = token.startedAt ? (at - token.startedAt) / 60000 : 0;
       return total + Math.max(0, average - elapsed);
-    }, 0);
+    }
+    return token.status === 'waiting' ? total + average : total;
+  }, 0);
   const waitingCount = activeTokens.filter((token) => token.status === 'waiting').length;
+  const servingCount = activeTokens.filter((token) => token.status === 'serving').length;
   return {
-    waitMinutes: Math.ceil((inServiceWork + waitingCount * average) / capacity),
+    waitMinutes: Math.ceil(work / Math.max(1, capacity)),
     waitingCount,
-    servingCount: activeTokens.length - waitingCount,
+    servingCount,
   };
 }
 
 async function estimateWait(counter, service, at = new Date()) {
-  const average = await averageServiceMinutes(counter, service, at);
-  const startOfDay = new Date(at);
-  startOfDay.setHours(0, 0, 0, 0);
+  const targetAverage = await averageServiceMinutes(counter, service, at);
   const active = await Token.find({
     counterId: counter._id,
-    service,
     status: { $in: ['waiting', 'serving'] },
-    createdAt: { $gte: startOfDay },
-  }).select('status startedAt').lean();
+  }).select('service status startedAt').lean();
+  const services = [...new Set(active.map((token) => token.service))];
+  const serviceAverages = new Map(await Promise.all(services.map(async (activeService) => [
+    activeService,
+    await averageServiceMinutes(counter, activeService, at),
+  ])));
+  serviceAverages.set('default', targetAverage);
   return {
-    ...calculateWait(active, average, counter.capacity, at),
-    averageServiceMinutes: average,
+    ...calculateWait(active, serviceAverages, counter.capacity, at),
+    averageServiceMinutes: targetAverage,
   };
 }
 
-module.exports = { averageServiceMinutes, calculateWait, estimateWait };
+function getPositionInQueue(tokens, tokenId) {
+  const waiting = tokens
+    .filter((token) => token.status === 'waiting')
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)
+      || String(a._id).localeCompare(String(b._id)));
+  const position = waiting.findIndex((token) => String(token._id) === String(tokenId));
+  return position < 0 ? null : position + 1;
+}
+
+module.exports = {
+  averageServiceMinutes,
+  calculateWait,
+  estimateWait,
+  getPositionInQueue,
+};

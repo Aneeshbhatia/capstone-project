@@ -3,13 +3,10 @@ const Token = require('../models/Token');
 const TokenSequence = require('../models/TokenSequence');
 const { publishBoardUpdate } = require('./live-board');
 const { averageServiceMinutes, estimateWait } = require('./queue-core');
-
-function dayKey(date) {
-  return date.toISOString().slice(0, 10);
-}
+const { dateKey } = require('./time');
 
 async function createToken({
-  service, customerName = '', counterId, appointmentId = null, userId = null,
+  service, customerName = '', counterId, appointmentId = null, userId = null, notify = true,
 }) {
   const now = new Date();
   let counter;
@@ -33,7 +30,7 @@ async function createToken({
     counter = queueLoads[0].candidate;
   }
 
-  const sequenceQuery = { counterId: counter._id, day: dayKey(now) };
+  const sequenceQuery = { counterId: counter._id, day: dateKey(now) };
   let sequence;
   try {
     sequence = await TokenSequence.findOneAndUpdate(
@@ -58,7 +55,14 @@ async function createToken({
     appointmentId,
   });
 
-  publishBoardUpdate({ type: 'token.created', counterId: counter._id.toString() });
+  if (notify) {
+    publishBoardUpdate({
+      type: 'token.created',
+      counterId: counter._id.toString(),
+      userId: userId && userId.toString(),
+      publicCode: token.publicCode,
+    });
+  }
   return token;
 }
 

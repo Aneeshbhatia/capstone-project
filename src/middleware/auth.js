@@ -11,8 +11,11 @@ async function requireAuth(req, res, next) {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    const user = await User.findById(claims.userId).select('name email role').lean();
-    if (!user) {
+    const user = await User.findById(claims.userId)
+      .select('name email role isActive sessionVersion')
+      .select('+sessionVersion')
+      .lean();
+    if (!user || user.isActive === false || (user.sessionVersion || 0) !== claims.sessionVersion) {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
@@ -31,4 +34,12 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { requireAdmin, requireAuth };
+function requireStaff(req, res, next) {
+  if (!req.user || !['admin', 'staff'].includes(req.user.role)) {
+    res.status(403).json({ error: 'Staff access required' });
+    return;
+  }
+  next();
+}
+
+module.exports = { requireAdmin, requireAuth, requireStaff };

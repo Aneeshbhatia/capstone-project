@@ -30,6 +30,7 @@ function createSessionToken(user, secret, now = Date.now()) {
   const issuedAt = Math.floor(now / 1000);
   const payload = Buffer.from(JSON.stringify({
     sub: user._id.toString(),
+    ver: Number.isInteger(user.sessionVersion) ? user.sessionVersion : 0,
     iat: issuedAt,
     exp: issuedAt + sessionDurationSeconds,
   })).toString('base64url');
@@ -58,8 +59,9 @@ function verifySessionToken(token, secret, now = Date.now()) {
     const currentTime = Math.floor(now / 1000);
     if (typeof claims.sub !== 'string' || !claims.sub
       || !Number.isInteger(claims.exp) || claims.exp <= currentTime
-      || !Number.isInteger(claims.iat) || claims.iat > currentTime) return null;
-    return { userId: claims.sub };
+      || !Number.isInteger(claims.iat) || claims.iat > currentTime
+      || (claims.ver !== undefined && (!Number.isInteger(claims.ver) || claims.ver < 0))) return null;
+    return { userId: claims.sub, sessionVersion: claims.ver || 0 };
   } catch {
     return null;
   }

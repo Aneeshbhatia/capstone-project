@@ -1,143 +1,97 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
+import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { request, requestWithHeaders, localDateTime, nextSlotDateTime, formatTime, formatDate } from './lib/api.js';
+import { useAuth } from './context/AuthContext.jsx';
+import useQueueSocket from './hooks/useQueueSocket.js';
+import useServiceCatalog from './hooks/useServiceCatalog.js';
+import { Icon, StatCard, PanelHeading, EmptyState, Toast, QRDialog, SlotPicker, ServiceSelect, pageDescription } from './components/shared.jsx';
+import AuthScreen from './views/AuthScreen.jsx';
+import AdminManagement from './views/AdminManagement.jsx';
+import CounterManager from './views/CounterManager.jsx';
+import StudentPortal from './views/StudentPortal.jsx';
+import PublicTicketPage from './views/PublicTicketPage.jsx';
 
-const API_URL = (import.meta.env.VITE_API_URL
-  || `${window.location.protocol}//${window.location.hostname}:5000/api`).replace(/\/$/, '');
-const SOCKET_URL = API_URL.replace(/\/api$/, '');
-const PUBLIC_APP_URL = (import.meta.env.VITE_PUBLIC_APP_URL || window.location.origin).replace(/\/$/, '');
-const SERVICE_CATALOG = [
-  'General service',
-  'Document verification',
-  'Bill payment',
-  'Account services',
-  'Appointment consultation',
-];
-
-async function request(path, options = {}) {
-  const sessionToken = localStorage.getItem('queuewise-session');
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
-      ...options.headers,
-    },
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error || `Request failed (${response.status})`);
-    error.status = response.status;
-    throw error;
-  }
-  return data;
-}
-
-function localDateTime(date) {
+function dateInputValue(date) {
   const value = new Date(date);
-  value.setMinutes(value.getMinutes() - value.getTimezoneOffset());
-  return value.toISOString().slice(0, 16);
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
-function formatTime(date) {
-  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(date));
+function setInclusiveDateParams(params, from, to) {
+  if (from) params.set('from', new Date(`${from}T00:00:00`).toISOString());
+  if (to) {
+    const end = new Date(`${to}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    params.set('to', end.toISOString());
+  }
 }
 
-function formatDate(date) {
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(date));
-}
-
-function ticketUrl(code) {
-  return `${PUBLIC_APP_URL}${window.location.pathname}?ticket=${encodeURIComponent(code)}`;
-}
-
-function Icon({ name, size = 18 }) {
-  const paths = {
-    grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
-    queue: <><path d="M4 6h16M4 12h16M4 18h10" /><circle cx="19" cy="18" r="2" /></>,
-    calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></>,
-    chart: <><path d="M4 19V5M4 19h17" /><path d="m7 15 4-4 3 2 6-7" /></>,
-    users: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1" /></>,
-    clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
-    plus: <><path d="M12 5v14M5 12h14" /></>,
-    refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.5-3" /></>,
-    arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
-    check: <path d="m5 12 4 4L19 6" />,
-    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
-    spark: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" /></>,
-  };
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+function csvCell(value) {
+  const text = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 function App() {
-  const [session, setSession] = useState(null);
-  const [checkingSession, setCheckingSession] = useState(true);
-  const [sessionError, setSessionError] = useState('');
+  const { session, checkingSession, sessionError, verifySession, signIn, signOut } = useAuth();
   const ticketCode = new URLSearchParams(window.location.search).get('ticket');
 
-  const verifySession = useCallback(async () => {
-    const token = localStorage.getItem('queuewise-session');
-    if (!token) {
-      setSession(null);
-      setCheckingSession(false);
-      return;
-    }
-    setCheckingSession(true);
-    setSessionError('');
-    try {
-      const { user } = await request('/auth/me');
-      setSession({ token, user });
-    } catch (error) {
-      if (error.status === 401) {
-        localStorage.removeItem('queuewise-session');
-        setSession(null);
-      } else {
-        setSessionError(error.message);
-      }
-    } finally {
-      setCheckingSession(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!ticketCode) verifySession();
-  }, [ticketCode, verifySession]);
-
-  function signOut() {
-    localStorage.removeItem('queuewise-session');
-    setSession(null);
-  }
-
   if (ticketCode) return <PublicTicketPage code={ticketCode} />;
-  if (checkingSession) return <div className="auth-page"><div className="auth-card">Checking your account…</div></div>;
+  if (checkingSession) return <div className="auth-page"><div className="auth-card">Checking your account...</div></div>;
   if (!session) {
+    if (sessionError.startsWith('Your session expired') || sessionError.startsWith('Signed out locally')) {
+      return <AuthScreen onAuthenticated={signIn} initialMessage={sessionError} />;
+    }
     return sessionError
-      ? <div className="auth-page"><div className="auth-card"><h1>Can’t connect</h1><p>{sessionError}</p><button className="primary-button full-width" onClick={verifySession}>Try again</button></div></div>
-      : <AuthScreen onAuthenticated={(nextSession) => {
-        localStorage.setItem('queuewise-session', nextSession.token);
-        setSession(nextSession);
-      }} />;
+      ? <div className="auth-page"><div className="auth-card"><h1>Can't connect</h1><p>{sessionError}</p><button className="primary-button full-width" onClick={verifySession}>Try again</button></div></div>
+      : <AuthScreen onAuthenticated={signIn} />;
   }
-  if (session.user.role === 'admin') return <Dashboard auth={session} onSignOut={signOut} />;
+  if (['admin', 'staff'].includes(session.user.role)) return <Dashboard auth={session} onSignOut={signOut} />;
   return <StudentPortal auth={session} onSignOut={signOut} />;
 }
 
 function Dashboard({ auth, onSignOut }) {
+  const isAdmin = auth.user.role === 'admin';
   const [counters, setCounters] = useState([]);
   const [board, setBoard] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [appointmentFilter, setAppointmentFilter] = useState({ status: '', from: '', to: '' });
+  const [appliedAppointmentFilter, setAppliedAppointmentFilter] = useState({ status: '', from: '', to: '' });
+  const [appointmentsPage, setAppointmentsPage] = useState(1);
+  const [appointmentsPagination, setAppointmentsPagination] = useState({ page: 1, limit: 25, total: 0 });
+  const [appointmentsLoading, setAppointmentsLoading] = useState(false);
   const [adminTokens, setAdminTokens] = useState([]);
-  const [tokenFilter, setTokenFilter] = useState({ code: '', status: '' });
+  const [tokenFilter, setTokenFilter] = useState({ code: '', status: '', from: '', to: '' });
+  const [appliedTokenFilter, setAppliedTokenFilter] = useState({ code: '', status: '', from: '', to: '' });
+  const [tokenPage, setTokenPage] = useState(1);
+  const [tokenPagination, setTokenPagination] = useState({ page: 1, limit: 25, total: 0 });
+  const [tokenLoading, setTokenLoading] = useState(false);
   const [analytics, setAnalytics] = useState(null);
+  const [analyticsRange, setAnalyticsRange] = useState(() => {
+    const to = dateInputValue(new Date());
+    const fromDate = new Date();
+    fromDate.setDate(fromDate.getDate() - 6);
+    return { from: dateInputValue(fromDate), to };
+  });
+  const [appliedAnalyticsRange, setAppliedAnalyticsRange] = useState(() => {
+    const to = dateInputValue(new Date());
+    const fromDate = new Date();
+    fromDate.setDate(fromDate.getDate() - 6);
+    return { from: dateInputValue(fromDate), to };
+  });
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState('');
+  const { services, loading: servicesLoading, error: servicesError, refresh: refreshServices } = useServiceCatalog();
   const [recommendations, setRecommendations] = useState([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
   const [recommendationError, setRecommendationError] = useState('');
-  const [service, setService] = useState('General service');
+  const [service, setService] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bookingSlotKey, setBookingSlotKey] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
-  const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState(null);
   const [ticketReceipt, setTicketReceipt] = useState(null);
   const { pathname } = useLocation();
@@ -148,50 +102,44 @@ function Dashboard({ auth, onSignOut }) {
     '/recommendations': 'Recommended slots',
     '/appointments': 'Appointments',
     '/analytics': 'Analytics',
-    '/services': 'Services & counters',
+    '/services': 'Services, staff & counters',
     '/admin/tokens': 'Token registry',
   }[pathname] || 'Overview';
   const isOverview = pathname === '/';
   const [tokenForm, setTokenForm] = useState({ customerName: '', counterId: '' });
-  const [counterForm, setCounterForm] = useState({
-    name: '',
-    code: '',
-    services: 'General service',
-    capacity: 1,
-    avgServiceMinutes: 10,
-  });
   const [appointmentForm, setAppointmentForm] = useState({
     customerName: '',
-    scheduledAt: localDateTime(Date.now() + 60 * 60 * 1000),
+    scheduledAt: nextSlotDateTime(Date.now() + 60 * 60 * 1000),
     counterId: '',
   });
   const [selectedSlot, setSelectedSlot] = useState(null);
   const dashboardRequestId = useRef(0);
   const recommendationRequestId = useRef(0);
+  const analyticsRequestId = useRef(0);
+  const tokenRequestId = useRef(0);
+  const appointmentsRequestId = useRef(0);
 
-  const serviceOptions = useMemo(() => {
-    const configured = counters.flatMap((counter) => counter.services || []).filter(Boolean);
-    return [...new Set([...SERVICE_CATALOG, ...configured])];
-  }, [counters]);
+  const serviceOptions = useMemo(() => services.map((item) => item.name), [services]);
+  useEffect(() => {
+    if (!serviceOptions.includes(service)) setService(serviceOptions[0] || '');
+  }, [serviceOptions, service]);
   const serviceCounters = useMemo(() => counters.filter((counter) => (
-    counter.isActive && (!counter.services.length || counter.services.includes(service))
+    counter.isActive && (!counter.services?.length || counter.services.includes(service))
   )), [counters, service]);
 
   const refresh = useCallback(async () => {
     const requestId = ++dashboardRequestId.current;
     setRefreshing(true);
     try {
-      const [nextCounters, nextBoard, nextAnalytics, nextAppointments] = await Promise.all([
-        request('/counters'),
+      const [nextBoard, nextAppointments, nextCounters] = await Promise.all([
         request('/board'),
-        request('/analytics'),
-        request('/appointments?limit=8'),
+        pathname === '/appointments' ? Promise.resolve(null) : request('/appointments?limit=8'),
+        isAdmin ? request('/counters') : Promise.resolve(null),
       ]);
       if (requestId !== dashboardRequestId.current) return;
-      setCounters(nextCounters);
+      setCounters(nextCounters || nextBoard.map((group) => ({ ...group.counter, isActive: true })));
       setBoard(nextBoard);
-      setAnalytics(nextAnalytics);
-      setAppointments(nextAppointments);
+      if (nextAppointments) setAppointments(nextAppointments);
       setLastUpdated(new Date());
     } catch (error) {
       if (requestId === dashboardRequestId.current) {
@@ -200,21 +148,102 @@ function Dashboard({ auth, onSignOut }) {
     } finally {
       if (requestId === dashboardRequestId.current) setRefreshing(false);
     }
-  }, []);
+  }, [isAdmin, pathname]);
 
-  const loadAdminTokens = useCallback(async () => {
-    const params = new URLSearchParams({ limit: '100' });
-    if (tokenFilter.code.trim()) params.set('code', tokenFilter.code.trim());
-    if (tokenFilter.status) params.set('status', tokenFilter.status);
-    try {
-      setAdminTokens(await request(`/admin/tokens?${params}`));
-    } catch (error) {
-      setNotice({ type: 'error', text: error.message });
+  const loadAnalytics = useCallback(async (range = appliedAnalyticsRange) => {
+    if (!isAdmin) return;
+    if (!range.from || !range.to || range.from > range.to) {
+      setAnalyticsError('Choose a valid date range.');
+      return;
     }
-  }, [tokenFilter]);
+    const params = new URLSearchParams();
+    setInclusiveDateParams(params, range.from, range.to);
+    const requestId = ++analyticsRequestId.current;
+    setAnalyticsLoading(true);
+    setAnalyticsError('');
+    try {
+      const result = await request(`/analytics?${params}`);
+      if (requestId === analyticsRequestId.current) setAnalytics(result);
+    } catch (error) {
+      if (requestId === analyticsRequestId.current) setAnalyticsError(error.message);
+    } finally {
+      if (requestId === analyticsRequestId.current) setAnalyticsLoading(false);
+    }
+  }, [appliedAnalyticsRange, isAdmin]);
+
+  const loadAdminTokens = useCallback(async (page = tokenPage, filters = appliedTokenFilter) => {
+    const params = new URLSearchParams({ limit: '25', page: String(page) });
+    if (filters.code.trim()) params.set('code', filters.code.trim());
+    if (filters.status) params.set('status', filters.status);
+    setInclusiveDateParams(params, filters.from, filters.to);
+    const requestId = ++tokenRequestId.current;
+    setTokenLoading(true);
+    try {
+      const result = await requestWithHeaders(`/admin/tokens?${params}`);
+      if (requestId === tokenRequestId.current) {
+        const total = Number(result.headers.get('X-Total-Count') || result.data.length);
+        const limit = Number(result.headers.get('X-Limit') || 25);
+        const pageCount = Math.max(1, Math.ceil(total / limit));
+        if (page > pageCount) {
+          setTokenPage(pageCount);
+          return;
+        }
+        setAdminTokens(result.data);
+        setTokenPagination({
+          page: Number(result.headers.get('X-Page') || page),
+          limit,
+          total,
+        });
+      }
+    } catch (error) {
+      if (requestId === tokenRequestId.current) setNotice({ type: 'error', text: error.message });
+    } finally {
+      if (requestId === tokenRequestId.current) setTokenLoading(false);
+    }
+  }, [appliedTokenFilter, tokenPage]);
+
+  const loadAppointments = useCallback(async (
+    page = appointmentsPage,
+    filters = appliedAppointmentFilter,
+  ) => {
+    const params = new URLSearchParams({ limit: '25', page: String(page) });
+    if (filters.status) params.set('status', filters.status);
+    setInclusiveDateParams(params, filters.from, filters.to);
+    const requestId = ++appointmentsRequestId.current;
+    setAppointmentsLoading(true);
+    try {
+      const result = await requestWithHeaders(`/appointments?${params}`);
+      if (requestId !== appointmentsRequestId.current) return;
+      const total = Number(result.headers.get('X-Total-Count') || result.data.length);
+      const limit = Number(result.headers.get('X-Limit') || 25);
+      const pageCount = Math.max(1, Math.ceil(total / limit));
+      if (page > pageCount) {
+        setAppointmentsPage(pageCount);
+        return;
+      }
+      setAppointments(result.data);
+      setAppointmentsPagination({
+        page: Number(result.headers.get('X-Page') || page),
+        limit,
+        total,
+      });
+    } catch (error) {
+      if (requestId === appointmentsRequestId.current) {
+        setNotice({ type: 'error', text: error.message });
+      }
+    } finally {
+      if (requestId === appointmentsRequestId.current) setAppointmentsLoading(false);
+    }
+  }, [appliedAppointmentFilter, appointmentsPage]);
 
   const loadRecommendations = useCallback(async () => {
     const requestId = ++recommendationRequestId.current;
+    if (!service) {
+      setRecommendations([]);
+      setRecommendationError('');
+      setRecommendationsLoading(false);
+      return;
+    }
     setRecommendationsLoading(true);
     setRecommendations([]);
     try {
@@ -233,30 +262,42 @@ function Dashboard({ auth, onSignOut }) {
   }, [service]);
 
   useEffect(() => {
-    if (pathname !== '/admin/tokens') return undefined;
+    if (!isAdmin || pathname !== '/admin/tokens') return undefined;
     loadAdminTokens();
     const interval = window.setInterval(loadAdminTokens, 20000);
     return () => window.clearInterval(interval);
-  }, [pathname, loadAdminTokens]);
+  }, [isAdmin, pathname, loadAdminTokens]);
 
   useEffect(() => {
-    const refreshDashboard = () => {
-      refresh();
-      loadRecommendations();
-    };
+    if (!isAdmin) return;
+    loadAnalytics();
+  }, [isAdmin, loadAnalytics]);
 
+  const refreshDashboard = useCallback(() => {
     refresh();
+    refreshServices();
     loadRecommendations();
+    loadAnalytics();
+    if (isAdmin && pathname === '/admin/tokens') loadAdminTokens();
+    if (pathname === '/appointments') loadAppointments();
+  }, [
+    isAdmin,
+    loadAppointments,
+    loadAdminTokens,
+    loadAnalytics,
+    loadRecommendations,
+    pathname,
+    refresh,
+    refreshServices,
+  ]);
+
+  const connected = useQueueSocket(refreshDashboard);
+
+  useEffect(() => {
+    refreshDashboard();
     const interval = window.setInterval(refreshDashboard, 20000);
-    const socket = io(SOCKET_URL, { reconnectionAttempts: 5 });
-    socket.on('connect', () => setConnected(true));
-    socket.on('disconnect', () => setConnected(false));
-    socket.on('queue:updated', refreshDashboard);
-    return () => {
-      window.clearInterval(interval);
-      socket.disconnect();
-    };
-  }, [refresh, loadRecommendations]);
+    return () => window.clearInterval(interval);
+  }, [refreshDashboard]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -273,6 +314,7 @@ function Dashboard({ auth, onSignOut }) {
   const activeCounterCount = counters.filter((counter) => counter.isActive).length;
   const noShowRate = analytics ? `${Math.round((analytics.noShowRate || 0) * 100)}%` : '—';
   const averageWait = recommendations[0]?.waitMinutes;
+  const forecastSource = recommendations[0]?.forecastSource;
 
   async function submitToken(event) {
     event.preventDefault();
@@ -292,7 +334,8 @@ function Dashboard({ auth, onSignOut }) {
         service: token.service,
         publicCode: token.publicCode,
         waitMinutes: token.waitMinutes,
-        counter: counters.find((counter) => counter._id === token.counterId),
+        queuePosition: token.queuePosition,
+        counter: token.counter || counters.find((counter) => counter._id === token.counterId),
       });
       setNotice({ type: 'success', text: `Token #${token.tokenNumber} issued · estimated wait ${token.waitMinutes} min` });
       setTokenForm({ customerName: '', counterId: '' });
@@ -320,17 +363,35 @@ function Dashboard({ auth, onSignOut }) {
     }
   }
 
-  async function bookAppointment(event) {
-    event.preventDefault();
+  async function bookAppointment(event, preferredSlot = null) {
+    event?.preventDefault();
+    const customerName = appointmentForm.customerName.trim();
+    const scheduledAt = preferredSlot ? preferredSlot.slotAt : appointmentForm.scheduledAt;
+    const counterId = preferredSlot?.counterId || appointmentForm.counterId;
+    const scheduledDate = new Date(scheduledAt);
+    if (!customerName) {
+      setNotice({ type: 'error', text: 'Enter a visitor name before booking.' });
+      document.querySelector('#booking-form input')?.focus();
+      return;
+    }
+    if (!service || !serviceOptions.includes(service)) {
+      setNotice({ type: 'error', text: 'Choose an active service before booking.' });
+      return;
+    }
+    if (Number.isNaN(scheduledDate.getTime()) || scheduledDate <= new Date()) {
+      setNotice({ type: 'error', text: 'Choose an available future appointment time.' });
+      return;
+    }
     setBusy(true);
+    setBookingSlotKey(preferredSlot ? `${preferredSlot.counterId}-${preferredSlot.slotAt}` : '');
     try {
       const appointment = await request('/appointments', {
         method: 'POST',
         body: JSON.stringify({
           service,
-          customerName: appointmentForm.customerName,
-          scheduledAt: new Date(appointmentForm.scheduledAt).toISOString(),
-          ...(appointmentForm.counterId ? { counterId: appointmentForm.counterId } : {}),
+          customerName,
+          scheduledAt: scheduledDate.toISOString(),
+          ...(counterId ? { counterId } : {}),
         }),
       });
       setTicketReceipt(appointment);
@@ -338,46 +399,61 @@ function Dashboard({ auth, onSignOut }) {
       setAppointmentForm((form) => ({ ...form, customerName: '', counterId: '' }));
       setSelectedSlot(null);
       await refresh();
+      if (pathname === '/appointments') await loadAppointments();
       await loadRecommendations();
     } catch (error) {
       setNotice({ type: 'error', text: error.message });
     } finally {
       setBusy(false);
+      setBookingSlotKey('');
     }
   }
 
-  async function createCounter(event) {
-    event.preventDefault();
+  async function createCounter(values) {
     setBusy(true);
     try {
-      await request('/counters', {
+      const created = await request('/counters', {
         method: 'POST',
         body: JSON.stringify({
-          name: counterForm.name,
-          code: counterForm.code,
-          services: counterForm.services.split(',').map((item) => item.trim()).filter(Boolean),
-          capacity: Number(counterForm.capacity),
-          avgServiceMinutes: Number(counterForm.avgServiceMinutes),
+          name: values.name,
+          code: values.code,
+          services: values.services,
+          capacity: values.capacity,
+          avgServiceMinutes: values.avgServiceMinutes,
         }),
       });
-      setNotice({ type: 'success', text: `${counterForm.name} is ready to serve` });
-      setCounterForm({ name: '', code: '', services: 'General service', capacity: 1, avgServiceMinutes: 10 });
+      try {
+        await request(`/counters/${created._id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            operatingHours: values.operatingHours,
+            daysOfWeek: values.daysOfWeek,
+            breaks: values.breaks,
+            slotDurationMinutes: values.slotDurationMinutes,
+            isActive: values.isActive,
+          }),
+        });
+        setNotice({ type: 'success', text: `${values.name} is ready to serve` });
+      } catch (scheduleError) {
+        setNotice({ type: 'error', text: `${values.name} was created, but its schedule could not be saved: ${scheduleError.message}` });
+      }
       await refresh();
       await loadRecommendations();
+      return created;
     } catch (error) {
-      setNotice({ type: 'error', text: error.message });
+      throw error;
     } finally {
       setBusy(false);
     }
   }
 
-  async function updateCounterServices(counter, services) {
+  async function updateCounter(counter, updates) {
     const updated = await request(`/counters/${counter._id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ services }),
+      body: JSON.stringify(updates),
     });
     setCounters((current) => current.map((item) => item._id === updated._id ? updated : item));
-    setNotice({ type: 'success', text: `Services updated for ${counter.name}` });
+    setNotice({ type: 'success', text: `Counter settings saved for ${counter.name}` });
     await loadRecommendations();
   }
 
@@ -389,7 +465,6 @@ function Dashboard({ auth, onSignOut }) {
   }
 
   function configureServiceCounter() {
-    setCounterForm((form) => ({ ...form, services: service }));
     navigate('/services');
   }
 
@@ -405,8 +480,12 @@ function Dashboard({ auth, onSignOut }) {
       } else if (action === 'complete') {
         await request(`/appointments/${appointment._id}/complete`, { method: 'POST' });
         setNotice({ type: 'success', text: `${appointment.customerName}’s appointment completed` });
+      } else if (action === 'cancel') {
+        await request(`/appointments/${appointment._id}/cancel`, { method: 'POST' });
+        setNotice({ type: 'success', text: `${appointment.customerName}’s appointment cancelled` });
       }
       await refresh();
+      if (pathname === '/appointments') await loadAppointments();
       await loadRecommendations();
     } catch (error) {
       setNotice({ type: 'error', text: error.message });
@@ -423,10 +502,56 @@ function Dashboard({ auth, onSignOut }) {
     document.getElementById('booking-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
+  function bookRecommendedSlot(slot) {
+    setSelectedSlot(slot);
+    setAppointmentForm((form) => ({
+      ...form,
+      scheduledAt: localDateTime(slot.slotAt),
+      counterId: slot.counterId,
+    }));
+    bookAppointment(null, slot);
+  }
+
+  function exportAnalyticsCsv() {
+    if (!analytics) return;
+    const rows = [
+      ['QueueWise analytics'],
+      ['From', appliedAnalyticsRange.from],
+      ['Through', appliedAnalyticsRange.to],
+      ['Time zone', analytics.timeZone || ''],
+      ['Total tokens', analytics.totalTokens ?? 0],
+      ['Completed tokens', analytics.completedTokens ?? 0],
+      ['No-shows', analytics.noShows ?? 0],
+      ['No-show rate', analytics.noShowRate ?? 0],
+      ['Average service minutes', analytics.averageServiceMinutes ?? 0],
+      [],
+      ['Counter', 'Issued', 'Completed', 'No-shows'],
+      ...(analytics.byCounter || []).map((counter) => [
+        counter.counterName || 'Unassigned counter',
+        counter.total,
+        counter.completed,
+        counter.noShows,
+      ]),
+      [],
+      ['Hour', 'Tokens issued'],
+      ...(analytics.hourly || []).map((item) => [item._id, item.tokens]),
+    ];
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `queuewise-analytics-${appliedAnalyticsRange.from}-${appliedAnalyticsRange.to}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
   const maxTraffic = Math.max(1, ...(analytics?.hourly || []).map((item) => item.tokens));
   const now = new Date();
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
   const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 17 ? 'Good afternoon' : 'Good evening';
+
+  if (!isAdmin && ['/analytics', '/services', '/admin/tokens'].includes(pathname)) {
+    return <Navigate to="/queue" replace />;
+  }
 
   return (
     <div className="app-shell">
@@ -443,9 +568,9 @@ function Dashboard({ auth, onSignOut }) {
             ['Recommended slots', 'spark', '/recommendations'],
             ['Appointments', 'calendar', '/appointments'],
             ['Analytics', 'chart', '/analytics'],
-            ['Services & counters', 'users', '/services'],
+            ['Services, staff & counters', 'users', '/services'],
             ['Token registry', 'queue', '/admin/tokens'],
-          ].map(([label, icon, path]) => (
+          ].filter(([, , path]) => isAdmin || !['/analytics', '/services', '/admin/tokens'].includes(path)).map(([label, icon, path]) => (
             <NavLink key={label} to={path} end={path === '/'} aria-label={label} title={label} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
               <Icon name={icon} /><span>{label}</span>
               {label === 'Live queue' && waitingCount > 0 && <span className="nav-count">{waitingCount}</span>}
@@ -460,7 +585,7 @@ function Dashboard({ auth, onSignOut }) {
         </div>
         <div className="profile">
           <div className="avatar">{auth.user.name.slice(0, 2).toUpperCase()}</div>
-          <div className="profile-copy"><strong>{auth.user.name}</strong><span>Administrator</span></div>
+          <div className="profile-copy"><strong>{auth.user.name}</strong><span>{isAdmin ? 'Administrator' : 'Service staff'}</span></div>
           <button className="profile-menu" onClick={onSignOut}>Sign out</button>
         </div>
       </aside>
@@ -475,6 +600,7 @@ function Dashboard({ auth, onSignOut }) {
             <button className="icon-button" aria-label="Refresh dashboard" title={refreshing ? 'Refreshing dashboard' : 'Refresh dashboard'} disabled={refreshing} onClick={() => {
               refresh();
               loadRecommendations();
+              loadAnalytics();
             }}><span className={refreshing ? 'refreshing-icon' : ''}><Icon name="refresh" /></span></button>
           </div>
         </header>
@@ -497,7 +623,7 @@ function Dashboard({ auth, onSignOut }) {
               </div>
             </section>}
 
-          {notice && <div className={`toast ${notice.type}`} role="status"><span>{notice.type === 'success' ? <Icon name="check" size={17} /> : <Icon name="close" size={17} />}</span>{notice.text}<button onClick={() => setNotice(null)} aria-label="Dismiss notification"><Icon name="close" size={15} /></button></div>}
+          <Toast notice={notice} onDismiss={() => setNotice(null)} />
 
           {isOverview && <section className="stats-grid" aria-label="Queue summary">
             <StatCard label="Waiting in queue" value={waitingCount} meta={`${activeCounterCount} active counters`} icon="users" tone="blue" />
@@ -535,13 +661,20 @@ function Dashboard({ auth, onSignOut }) {
                 )}
               </section>}
 
-              {pathname === '/admin/tokens' && <section className="panel queue-panel">
-                <PanelHeading kicker="ADMINISTRATION" title="Issued tokens" detail={`${adminTokens.length} shown · latest 100`} action={<button className="text-button" onClick={loadAdminTokens}>Refresh <Icon name="refresh" size={14} /></button>} />
-                <form className="token-filter-form" onSubmit={(event) => { event.preventDefault(); loadAdminTokens(); }}>
+              {isAdmin && pathname === '/admin/tokens' && <section className="panel queue-panel">
+                <PanelHeading kicker="ADMINISTRATION" title="Issued tokens" detail={`${tokenPagination.total} matching`} action={<button className="text-button" onClick={loadAdminTokens}>Refresh <Icon name="refresh" size={14} /></button>} />
+                <form className="token-filter-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  setTokenPage(1);
+                  setAppliedTokenFilter({ ...tokenFilter });
+                }}>
                   <label>Ticket code<input value={tokenFilter.code} onChange={(event) => setTokenFilter((current) => ({ ...current, code: event.target.value }))} placeholder="Find an exact ticket code" /></label>
                   <label>Status<select value={tokenFilter.status} onChange={(event) => setTokenFilter((current) => ({ ...current, status: event.target.value }))}><option value="">All statuses</option>{['waiting', 'serving', 'completed', 'no_show', 'cancelled'].map((status) => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}</select></label>
+                  <label>From<input type="date" value={tokenFilter.from} onChange={(event) => setTokenFilter((current) => ({ ...current, from: event.target.value }))} /></label>
+                  <label>Through<input type="date" value={tokenFilter.to} onChange={(event) => setTokenFilter((current) => ({ ...current, to: event.target.value }))} /></label>
                   <button className="subtle-button" type="submit">Apply filters</button>
                 </form>
+                {tokenLoading && <div className="recommendation-loading" role="status">Loading token records…</div>}
                 {adminTokens.length ? <div className="table-scroll"><table className="queue-table">
                   <thead><tr><th>TOKEN</th><th>STUDENT</th><th>SERVICE</th><th>COUNTER</th><th>STATUS</th><th>ISSUED</th><th /></tr></thead>
                   <tbody>{adminTokens.map((token) => <tr key={token._id}>
@@ -558,39 +691,76 @@ function Dashboard({ auth, onSignOut }) {
                         : null}</td>
                   </tr>)}</tbody>
                 </table></div> : <EmptyState title="No tokens match" text="Try removing a filter or wait for a student to issue a ticket." />}
+                <div className="token-pagination">
+                  <span>{tokenPagination.total} total · Page {tokenPage} of {Math.max(1, Math.ceil(tokenPagination.total / tokenPagination.limit))}</span>
+                  <div>
+                    <button className="subtle-button" type="button" disabled={tokenLoading || tokenPage <= 1} onClick={() => setTokenPage((page) => Math.max(1, page - 1))}>Previous</button>
+                    <button className="subtle-button" type="button" disabled={tokenLoading || tokenPage >= Math.max(1, Math.ceil(tokenPagination.total / tokenPagination.limit))} onClick={() => setTokenPage((page) => page + 1)}>Next</button>
+                  </div>
+                </div>
               </section>}
 
               {(isOverview || pathname === '/recommendations') && <section className="panel recommendation-panel">
                 <PanelHeading kicker="BEAT THE RUSH" title="Recommended slots" detail="Live queue + Python demand forecast" action={<span className="ai-chip"><Icon name="spark" size={13} /> SMART PICK</span>} />
                 <div className="recommendation-service">
-                  <label htmlFor="service-select">Service</label>
-                  <select id="service-select" value={service} onChange={(event) => {
-                    changeService(event.target.value);
-                  }}>
-                    {serviceOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-                  </select>
+                  <ServiceSelect id="dashboard-service-select" value={service} services={services} loading={servicesLoading} error={servicesError} onRetry={refreshServices} onChange={changeService} />
                 </div>
-                {recommendations.length ? (
-                  <div className="slot-list">{recommendations.slice(0, 3).map((slot, index) => (
-                    <button className={`slot-card ${selectedSlot?.counterId === slot.counterId && selectedSlot?.slotAt === slot.slotAt ? 'selected' : ''}`} key={`${slot.counterId}-${slot.slotAt}`} onClick={() => chooseSlot(slot)}>
-                      <span className={`slot-rank ${index === 0 ? 'best' : ''}`}>{index === 0 ? <Icon name="spark" size={14} /> : `0${index + 1}`}</span>
-                      <span className="slot-main"><strong>{formatTime(slot.slotAt)}</strong><small>{slot.counterName} · {slot.counterCode}</small></span>
-                      <span className="slot-wait"><strong>{slot.waitMinutes}<small> min</small></strong><small>est. wait</small></span>
-                      <span className="slot-select-icon"><Icon name="arrow" size={15} /></span>
-                    </button>
-                  ))}</div>
-                ) : recommendationsLoading
-                  ? <div className="recommendation-loading" role="status"><span className="loading-spinner" />Finding the best slots for {service}…</div>
-                  : recommendationError
-                  ? <EmptyState title="Forecast unavailable" text={recommendationError} />
-                  : serviceCounters.length === 0
-                    ? <EmptyState title={`No counter assigned to ${service}`} text="Assign this service to a counter to get recommended slots." action={<button className="empty-action" onClick={configureServiceCounter}>Assign {service}</button>} />
-                    : <EmptyState title="No slots available" text="All recommended windows are full. Try another service or check back later." />}
-                <div className="history-note"><span className="history-dot" /> Python forecasts hourly demand from 30 days of service history.</div>
+                {servicesLoading
+                  ? <div className="recommendation-loading" role="status">Loading the service catalog…</div>
+                  : servicesError
+                    ? <EmptyState title="Service catalog unavailable" text={servicesError} action={<button className="empty-action" onClick={refreshServices}>Retry</button>} />
+                    : !service
+                      ? <EmptyState title="No services configured" text="Add an active service before generating recommendations." action={isAdmin ? <NavLink className="empty-action" to="/services">Manage services</NavLink> : null} />
+                      : serviceCounters.length === 0
+                  ? <EmptyState title={`No counter assigned to ${service}`} text="Assign this service to a counter to get recommended slots." action={<button className="empty-action" onClick={configureServiceCounter}>Assign {service}</button>} />
+                  : <SlotPicker
+                    slots={recommendations}
+                    loading={recommendationsLoading}
+                    error={recommendationError}
+                    service={service}
+                    selectedSlot={selectedSlot}
+                    onSelect={chooseSlot}
+                    onBook={bookRecommendedSlot}
+                    bookingSlotKey={bookingSlotKey}
+                    bookDisabled={busy}
+                    emptyText="All recommended windows are full. Try another service or check back later."
+                  />}
+                <div className="history-note"><span className="history-dot" />{forecastSource === 'python'
+                  ? 'Python forecast based on recent service history.'
+                  : forecastSource === 'fallback'
+                    ? 'Using fallback demand estimates with the live queue.'
+                    : 'Recommendations combine the live queue with available service history.'}</div>
               </section>}
 
               {(isOverview || pathname === '/appointments') && <section className="panel appointments-panel" id="appointments">
-                <PanelHeading kicker="UP NEXT" title="Appointments" detail={`${appointments.length} upcoming`} action={<button className="text-button" onClick={refresh}>View latest <Icon name="arrow" size={14} /></button>} />
+                <PanelHeading
+                  kicker={pathname === '/appointments' ? 'OPERATIONS' : 'UP NEXT'}
+                  title="Appointments"
+                  detail={pathname === '/appointments'
+                    ? `${appointmentsPagination.total} matching`
+                    : `${appointments.length} upcoming`}
+                  action={<button className="text-button" onClick={refreshDashboard}>Refresh <Icon name="refresh" size={14} /></button>}
+                />
+                {pathname === '/appointments' && <form className="token-filter-form appointment-filter-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  if (appointmentFilter.from && appointmentFilter.to && appointmentFilter.from > appointmentFilter.to) {
+                    setNotice({ type: 'error', text: 'Choose a valid appointment date range.' });
+                    return;
+                  }
+                  setAppointmentsPage(1);
+                  setAppliedAppointmentFilter({ ...appointmentFilter });
+                }}>
+                  <label>Status<select value={appointmentFilter.status} onChange={(event) => setAppointmentFilter((current) => ({ ...current, status: event.target.value }))}>
+                    <option value="">All upcoming</option>
+                    {['booked', 'checking_in', 'checked_in', 'completed', 'no_show', 'cancelled'].map((status) => (
+                      <option key={status} value={status}>{status.replace('_', ' ')}</option>
+                    ))}
+                  </select></label>
+                  <label>From<input type="date" value={appointmentFilter.from} onChange={(event) => setAppointmentFilter((current) => ({ ...current, from: event.target.value }))} /></label>
+                  <label>Through<input type="date" value={appointmentFilter.to} onChange={(event) => setAppointmentFilter((current) => ({ ...current, to: event.target.value }))} /></label>
+                  <button className="subtle-button" type="submit">Apply filters</button>
+                </form>}
+                {pathname === '/appointments' && appointmentsLoading && <div className="recommendation-loading" role="status">Loading appointments…</div>}
                 {appointments.length ? <div className="appointment-list">{appointments.map((appointment) => (
                   <div className="appointment-row" key={appointment._id}>
                     <div className="appointment-date"><strong>{new Intl.DateTimeFormat(undefined, { day: '2-digit' }).format(new Date(appointment.scheduledAt))}</strong><span>{new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(appointment.scheduledAt))}</span></div>
@@ -611,9 +781,25 @@ function Dashboard({ auth, onSignOut }) {
                           <button className="no-show-button" title={new Date(appointment.scheduledAt) > new Date() ? 'Available after appointment time' : 'Mark no-show'} aria-label={`Mark ${appointment.customerName} no-show`} disabled={new Date(appointment.scheduledAt) > new Date()} onClick={() => appointmentAction(appointment, 'no-show')}><Icon name="close" size={15} /></button>
                         </>
                         : null}
+                      {['booked', 'checked_in'].includes(appointment.status) && <button
+                        className="no-show-button"
+                        title="Cancel appointment"
+                        aria-label={`Cancel ${appointment.customerName}'s appointment`}
+                        onClick={() => appointmentAction(appointment, 'cancel')}
+                      >Cancel</button>}
                     </div>
                   </div>
-                ))}</div> : <EmptyState title="No upcoming appointments" text="Booked appointments will show up here." />}
+                ))}</div> : <EmptyState
+                  title={appointmentsLoading ? 'Loading appointments…' : 'No appointments found'}
+                  text={appointmentsLoading ? 'Refreshing the appointment list.' : 'Change the filters or book a new appointment to see it here.'}
+                />}
+                {pathname === '/appointments' && <div className="token-pagination">
+                  <span>{appointmentsPagination.total} total · Page {appointmentsPage} of {Math.max(1, Math.ceil(appointmentsPagination.total / appointmentsPagination.limit))}</span>
+                  <div>
+                    <button className="subtle-button" type="button" disabled={appointmentsLoading || appointmentsPage <= 1} onClick={() => setAppointmentsPage((page) => Math.max(1, page - 1))}>Previous</button>
+                    <button className="subtle-button" type="button" disabled={appointmentsLoading || appointmentsPage >= Math.max(1, Math.ceil(appointmentsPagination.total / appointmentsPagination.limit))} onClick={() => setAppointmentsPage((page) => page + 1)}>Next</button>
+                  </div>
+                </div>}
               </section>}
             </div>
 
@@ -622,9 +808,9 @@ function Dashboard({ auth, onSignOut }) {
                 <div className="form-panel-title"><span className="form-icon blue-icon"><Icon name="plus" /></span><div><h2>Issue a token</h2><p>Get a visitor in the queue</p></div></div>
                 <form onSubmit={submitToken} className="form-stack">
                   <label>Visitor name <span className="optional-label">OPTIONAL</span><input value={tokenForm.customerName} onChange={(event) => setTokenForm({ ...tokenForm, customerName: event.target.value })} placeholder="e.g. Alex Morgan" /></label>
-                  <label>Service<select value={service} onChange={(event) => changeService(event.target.value)}>{serviceOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+                  <ServiceSelect id="overview-token-service" value={service} services={services} loading={servicesLoading} error={servicesError} onRetry={refreshServices} onChange={changeService} />
                   <label>Counter<select value={tokenForm.counterId} onChange={(event) => setTokenForm({ ...tokenForm, counterId: event.target.value })}><option value="">Auto-assign least busy</option>{serviceCounters.map((counter) => <option key={counter._id} value={counter._id}>{counter.name} · {counter.code}</option>)}</select></label>
-                  <button className="primary-button full-width" type="submit" disabled={busy}><Icon name="plus" size={16} />{busy ? 'Please wait…' : 'Generate token'}</button>
+                  <button className="primary-button full-width" type="submit" disabled={busy || !service}><Icon name="plus" size={16} />{busy ? 'Please wait…' : 'Generate token'}</button>
                 </form>
                 <div className="form-footnote"><span className="secure-dot" /> Token number and wait estimate generated instantly</div>
               </section>
@@ -632,20 +818,20 @@ function Dashboard({ auth, onSignOut }) {
               <section className="panel booking-panel" id="booking-form">
                 <div className="form-panel-title"><span className="form-icon violet-icon"><Icon name="calendar" /></span><div><h2>Book a slot</h2><p>Reserve a time that works</p></div></div>
                 <form onSubmit={bookAppointment} className="form-stack">
-                  <label>Visitor name<input required value={appointmentForm.customerName} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerName: event.target.value })} placeholder="Full name" /></label>
-                  <label>Service<select value={service} onChange={(event) => changeService(event.target.value)}>{serviceOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-                  <label>Date &amp; time<input required type="datetime-local" min={localDateTime(Date.now())} value={appointmentForm.scheduledAt} onChange={(event) => {
+                  <label>Visitor name<input required maxLength={100} value={appointmentForm.customerName} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerName: event.target.value })} placeholder="Full name" /></label>
+                  <ServiceSelect id="overview-booking-service" value={service} services={services} loading={servicesLoading} error={servicesError} onRetry={refreshServices} onChange={changeService} />
+                  <label>Date &amp; time<input required type="datetime-local" step="1800" min={nextSlotDateTime(Date.now())} value={appointmentForm.scheduledAt} onChange={(event) => {
                     setAppointmentForm({ ...appointmentForm, scheduledAt: event.target.value, counterId: '' });
                     setSelectedSlot(null);
                   }} /></label>
                   <label>Counter<select value={appointmentForm.counterId} onChange={(event) => setAppointmentForm({ ...appointmentForm, counterId: event.target.value })}><option value="">Auto-assign</option>{serviceCounters.map((counter) => <option key={counter._id} value={counter._id}>{counter.name} · {counter.code}</option>)}</select></label>
-                  <button className="secondary-button full-width" type="submit" disabled={busy}><Icon name="calendar" size={16} />{busy ? 'Booking…' : 'Book appointment'}</button>
+                  <button className="secondary-button full-width" type="submit" disabled={busy || !service}><Icon name="calendar" size={16} />{busy ? 'Booking…' : 'Book appointment'}</button>
                 </form>
                 <p className="booking-tip"><Icon name="spark" size={14} /> Select a recommended slot to prefill the best counter and time.</p>
               </section>
 
-              <section className="panel analytics-panel" id="analytics">
-                <PanelHeading kicker="TRAFFIC" title="Recent activity" action={<span className="chart-period">7 days</span>} />
+              {isAdmin && <section className="panel analytics-panel" id="analytics">
+                <PanelHeading kicker="TRAFFIC" title="Recent activity" action={<span className="chart-period">{appliedAnalyticsRange.from} – {appliedAnalyticsRange.to}</span>} />
                 <div className="chart-summary"><strong>{analytics?.totalTokens ?? '—'}</strong><span>tokens issued</span></div>
                 <div className="bar-chart" role="img" aria-label="Token traffic by hour">
                   {(analytics?.hourly || []).map((item) => (
@@ -657,54 +843,65 @@ function Dashboard({ auth, onSignOut }) {
                   {!analytics?.hourly?.length && <span className="chart-empty">Traffic appears as tokens are issued</span>}
                 </div>
                 <div className="chart-legend"><span><i /> Tokens issued</span><span>{analytics?.completedTokens ?? 0} completed</span></div>
-              </section>
+              </section>}
 
-              <section className="panel counter-setup-panel">
-                <PanelHeading kicker="YOUR SERVICE DESK" title="Counter setup" detail={`${counters.length} configured`} />
-                {counters.length > 0 && <div className="counter-chip-list">{counters.map((counter) => (
-                <CounterServiceEditor key={counter._id} counter={counter} requestedService={service} onSave={updateCounterServices} />
-                ))}</div>}
-                <form onSubmit={createCounter} className="form-stack counter-form">
-                  <div className="counter-form-pair">
-                    <label>Counter name<input required value={counterForm.name} onChange={(event) => setCounterForm({ ...counterForm, name: event.target.value })} placeholder="e.g. Service Desk" /></label>
-                    <label>Code<input required value={counterForm.code} onChange={(event) => setCounterForm({ ...counterForm, code: event.target.value.toUpperCase() })} placeholder="e.g. A1" /></label>
-                  </div>
-                  <label>Services <span className="optional-label">COMMA SEPARATED</span><input value={counterForm.services} onChange={(event) => setCounterForm({ ...counterForm, services: event.target.value })} placeholder="General service, Bill payment, Document verification" /></label>
-                  <div className="counter-form-pair">
-                    <label>Capacity<input required type="number" min="1" value={counterForm.capacity} onChange={(event) => setCounterForm({ ...counterForm, capacity: event.target.value })} /></label>
-                    <label>Avg. service min<input required type="number" min="1" value={counterForm.avgServiceMinutes} onChange={(event) => setCounterForm({ ...counterForm, avgServiceMinutes: event.target.value })} /></label>
-                  </div>
-                  <button className="subtle-button full-width" type="submit" disabled={busy}><Icon name="plus" size={15} /> Add counter</button>
-                </form>
-              </section>
+              {isAdmin && <CounterManager
+                counters={counters}
+                onCreate={createCounter}
+                onUpdate={updateCounter}
+                onRefresh={refresh}
+                requestedService={service}
+              />}
             </aside> : <div className="secondary-column">
               {pathname === '/queue' && <section className="panel issue-panel" id="issue-token">
                 <div className="form-panel-title"><span className="form-icon blue-icon"><Icon name="plus" /></span><div><h2>Issue a token</h2><p>Get a visitor in the queue</p></div></div>
                 <form onSubmit={submitToken} className="form-stack">
                   <label>Visitor name <span className="optional-label">OPTIONAL</span><input value={tokenForm.customerName} onChange={(event) => setTokenForm({ ...tokenForm, customerName: event.target.value })} placeholder="e.g. Alex Morgan" /></label>
-                  <label>Service<select value={service} onChange={(event) => changeService(event.target.value)}>{serviceOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+                  <ServiceSelect id="queue-token-service" value={service} services={services} loading={servicesLoading} error={servicesError} onRetry={refreshServices} onChange={changeService} />
                   <label>Counter<select value={tokenForm.counterId} onChange={(event) => setTokenForm({ ...tokenForm, counterId: event.target.value })}><option value="">Auto-assign least busy</option>{serviceCounters.map((counter) => <option key={counter._id} value={counter._id}>{counter.name} · {counter.code}</option>)}</select></label>
-                  <button className="primary-button full-width" type="submit" disabled={busy}><Icon name="plus" size={16} />{busy ? 'Please wait…' : 'Generate token'}</button>
+                  <button className="primary-button full-width" type="submit" disabled={busy || !service}><Icon name="plus" size={16} />{busy ? 'Please wait…' : 'Generate token'}</button>
                 </form>
                 <div className="form-footnote"><span className="secure-dot" /> Token number and wait estimate generated instantly</div>
               </section>}
-              {pathname === '/appointments' && <section className="panel booking-panel" id="booking-form">
+              {['/appointments', '/recommendations'].includes(pathname) && <section className="panel booking-panel" id="booking-form">
                 <div className="form-panel-title"><span className="form-icon violet-icon"><Icon name="calendar" /></span><div><h2>Book a slot</h2><p>Reserve a time that works</p></div></div>
                 <form onSubmit={bookAppointment} className="form-stack">
-                  <label>Visitor name<input required value={appointmentForm.customerName} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerName: event.target.value })} placeholder="Full name" /></label>
-                  <label>Service<select value={service} onChange={(event) => changeService(event.target.value)}>{serviceOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-                  <label>Date &amp; time<input required type="datetime-local" min={localDateTime(Date.now())} value={appointmentForm.scheduledAt} onChange={(event) => {
+                  <label>Visitor name<input required maxLength={100} value={appointmentForm.customerName} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerName: event.target.value })} placeholder="Full name" /></label>
+                  <ServiceSelect id="appointment-service" value={service} services={services} loading={servicesLoading} error={servicesError} onRetry={refreshServices} onChange={changeService} />
+                  <label>Date &amp; time<input required type="datetime-local" step="1800" min={nextSlotDateTime(Date.now())} value={appointmentForm.scheduledAt} onChange={(event) => {
                     setAppointmentForm({ ...appointmentForm, scheduledAt: event.target.value, counterId: '' });
                     setSelectedSlot(null);
                   }} /></label>
                   <label>Counter<select value={appointmentForm.counterId} onChange={(event) => setAppointmentForm({ ...appointmentForm, counterId: event.target.value })}><option value="">Auto-assign</option>{serviceCounters.map((counter) => <option key={counter._id} value={counter._id}>{counter.name} · {counter.code}</option>)}</select></label>
-                  <button className="secondary-button full-width" type="submit" disabled={busy}><Icon name="calendar" size={16} />{busy ? 'Booking…' : 'Book appointment'}</button>
+                  <button className="secondary-button full-width" type="submit" disabled={busy || !service}><Icon name="calendar" size={16} />{busy ? 'Booking…' : 'Book appointment'}</button>
                 </form>
                 <p className="booking-tip"><Icon name="spark" size={14} /> Select a recommended slot to prefill the best counter and time.</p>
               </section>}
-              {pathname === '/analytics' && <section className="panel analytics-panel" id="analytics">
-                <PanelHeading kicker="TRAFFIC" title="Recent activity" action={<span className="chart-period">7 days</span>} />
+              {isAdmin && pathname === '/analytics' && <section className="panel analytics-panel" id="analytics">
+                <PanelHeading kicker="TRAFFIC" title="Recent activity" action={<button className="text-button" type="button" onClick={() => loadAnalytics()} disabled={analyticsLoading}>Refresh <Icon name="refresh" size={14} /></button>} />
+                <form className="analytics-filter-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!analyticsRange.from || !analyticsRange.to || analyticsRange.from > analyticsRange.to) {
+                    setAnalyticsError('Choose a valid date range.');
+                    return;
+                  }
+                  setAppliedAnalyticsRange({ ...analyticsRange });
+                }}>
+                  <label>From<input type="date" value={analyticsRange.from} onChange={(event) => setAnalyticsRange((current) => ({ ...current, from: event.target.value }))} /></label>
+                  <label>Through<input type="date" value={analyticsRange.to} onChange={(event) => setAnalyticsRange((current) => ({ ...current, to: event.target.value }))} /></label>
+                  <button className="subtle-button" type="submit" disabled={analyticsLoading}>Apply range</button>
+                  <button className="subtle-button" type="button" onClick={exportAnalyticsCsv} disabled={!analytics}>Export CSV</button>
+                </form>
+                {analyticsError && <p className="management-error" role="alert">{analyticsError}</p>}
+                {analyticsLoading && <div className="recommendation-loading" role="status">Loading analytics…</div>}
+                <div className="chart-period analytics-period">{appliedAnalyticsRange.from} – {appliedAnalyticsRange.to}</div>
                 <div className="chart-summary"><strong>{analytics?.totalTokens ?? '—'}</strong><span>tokens issued</span></div>
+                <div className="analytics-metrics" aria-label="Analytics summary">
+                  <div><span>Completed</span><strong>{analytics?.completedTokens ?? 0}</strong></div>
+                  <div><span>No-shows</span><strong>{analytics?.noShows ?? 0}</strong></div>
+                  <div><span>No-show rate</span><strong>{Math.round((analytics?.noShowRate || 0) * 100)}%</strong></div>
+                  <div><span>Avg. service</span><strong>{Number(analytics?.averageServiceMinutes || 0).toFixed(1)} min</strong></div>
+                </div>
                 <div className="bar-chart" role="img" aria-label="Token traffic by hour">
                   {(analytics?.hourly || []).map((item) => (
                     <div className="bar-column" key={item._id} title={`${item.tokens} tokens at ${item._id}:00`}>
@@ -715,433 +912,37 @@ function Dashboard({ auth, onSignOut }) {
                   {!analytics?.hourly?.length && <span className="chart-empty">Traffic appears as tokens are issued</span>}
                 </div>
                 <div className="chart-legend"><span><i /> Tokens issued</span><span>{analytics?.completedTokens ?? 0} completed</span></div>
+                {analytics?.byCounter?.length > 0 && <div className="analytics-counter-list">
+                  <h3>Counter performance</h3>
+                  {analytics.byCounter.map((counter) => <div className="analytics-counter-row" key={counter.counterId}>
+                    <strong>{counter.counterName || 'Unassigned counter'}</strong>
+                    <span>{counter.total} issued</span>
+                    <span>{counter.completed} completed</span>
+                    <span>{counter.noShows} no-shows</span>
+                  </div>)}
+                </div>}
               </section>}
-              {pathname === '/services' && <section className="panel counter-setup-panel">
-                <PanelHeading kicker="YOUR SERVICE DESK" title="Counter setup" detail={`${counters.length} configured`} />
-                {counters.length > 0 && <div className="counter-chip-list">{counters.map((counter) => (
-                  <CounterServiceEditor key={counter._id} counter={counter} requestedService={service} onSave={updateCounterServices} />
-                ))}</div>}
-                <form onSubmit={createCounter} className="form-stack counter-form">
-                  <div className="counter-form-pair">
-                    <label>Counter name<input required value={counterForm.name} onChange={(event) => setCounterForm({ ...counterForm, name: event.target.value })} placeholder="e.g. Service Desk" /></label>
-                    <label>Code<input required value={counterForm.code} onChange={(event) => setCounterForm({ ...counterForm, code: event.target.value.toUpperCase() })} placeholder="e.g. A1" /></label>
-                  </div>
-                  <label>Services <span className="optional-label">COMMA SEPARATED</span><input value={counterForm.services} onChange={(event) => setCounterForm({ ...counterForm, services: event.target.value })} placeholder="General service, Bill payment, Document verification" /></label>
-                  <div className="counter-form-pair">
-                    <label>Capacity<input required type="number" min="1" value={counterForm.capacity} onChange={(event) => setCounterForm({ ...counterForm, capacity: event.target.value })} /></label>
-                    <label>Avg. service min<input required type="number" min="1" value={counterForm.avgServiceMinutes} onChange={(event) => setCounterForm({ ...counterForm, avgServiceMinutes: event.target.value })} /></label>
-                  </div>
-                  <button className="subtle-button full-width" type="submit" disabled={busy}><Icon name="plus" size={15} /> Add counter</button>
-                </form>
-              </section>}
+              {isAdmin && pathname === '/services' && <AdminManagement
+                services={services}
+                servicesLoading={servicesLoading}
+                servicesError={servicesError}
+                refreshServices={refreshServices}
+                onServiceAdded={changeService}
+              />}
+              {isAdmin && pathname === '/services' && <CounterManager
+                counters={counters}
+                onCreate={createCounter}
+                onUpdate={updateCounter}
+                onRefresh={refresh}
+                requestedService={service}
+              />}
             </div>}
           </section>
 
           <footer className="footer-note"><span>queuewise<span className="brand-period">.</span></span><span>Service, without the wait.</span><span>{new Date().getFullYear()} · Live operations</span></footer>
         </div>
       </main>
-      {ticketReceipt && <div className="qr-overlay" role="presentation" onClick={() => setTicketReceipt(null)}>
-        <section className="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-title" onClick={(event) => event.stopPropagation()}>
-          <button className="qr-close" aria-label="Close ticket" onClick={() => setTicketReceipt(null)}><Icon name="close" size={18} /></button>
-          <span className="qr-dialog-icon"><Icon name="spark" /></span>
-          <div className="panel-kicker">{ticketReceipt.type === 'token' ? 'QUEUE TICKET' : 'APPOINTMENT CONFIRMED'}</div>
-          <h2 id="qr-title">{ticketReceipt.type === 'token' ? `Token #${ticketReceipt.tokenNumber}` : 'Your appointment is booked'}</h2>
-          <p className="qr-service">{ticketReceipt.service}</p>
-          <div className="qr-code-wrap"><QRCodeSVG value={ticketUrl(ticketReceipt.publicCode)} size={184} level="M" includeMargin /></div>
-          <div className="qr-details">
-            {ticketReceipt.counter?.name && <span>{ticketReceipt.counter.name}{ticketReceipt.counter.code ? ` · ${ticketReceipt.counter.code}` : ''}</span>}
-            {ticketReceipt.waitMinutes != null && <span>Estimated wait · {ticketReceipt.waitMinutes} min</span>}
-            {ticketReceipt.scheduledAt && <span>Scheduled · {formatDate(ticketReceipt.scheduledAt)}</span>}
-            {ticketReceipt.status && <span>Status · {ticketReceipt.status.replace('_', ' ')}</span>}
-          </div>
-          <p className="qr-caption">Scan to check ticket status. Your QR code does not include personal details.</p>
-        </section>
-      </div>}
-    </div>
-  );
-}
-
-function AuthScreen({ onAuthenticated }) {
-  const [mode, setMode] = useState('login');
-  const [accountType, setAccountType] = useState('student');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function submit(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const result = await request(`/auth/${mode === 'register' ? 'register' : 'login'}`, {
-        method: 'POST',
-        body: JSON.stringify({ ...(mode === 'register' ? { name } : {}), email, password }),
-      });
-      const expectedRole = accountType === 'staff' ? 'admin' : 'student';
-      if (result.user.role !== expectedRole) {
-        throw new Error(`This account is registered for the ${result.user.role === 'admin' ? 'staff' : 'student'} portal. Choose the matching sign-in option.`);
-      }
-      onAuthenticated({ token: result.token, user: result.user });
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function chooseAccountType(type) {
-    setAccountType(type);
-    if (type === 'staff') setMode('login');
-    setError('');
-  }
-
-  return <div className="auth-page auth-workspace">
-    <div className="auth-layout">
-      <section className="auth-intro">
-        <a className="brand auth-brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
-        <div className="eyebrow"><span className="eyebrow-dot" /> SIMPLE, CLEAR SERVICE</div>
-        <h1>Spend less time waiting.</h1>
-        <p>Manage your place in the queue, plan visits, and get updates from one calm, simple portal.</p>
-        <ul className="auth-benefits">
-          <li><span><Icon name="check" size={15} /></span> Keep tickets and appointments together</li>
-          <li><span><Icon name="clock" size={15} /></span> Check your queue status at a glance</li>
-          <li><span><Icon name="calendar" size={15} /></span> Find a better time for your visit</li>
-        </ul>
-        <div className="auth-intro-footer">A smoother visit starts here.</div>
-      </section>
-      <section className="auth-card">
-        <div className="auth-card-heading">
-          <div className="eyebrow"><span className="eyebrow-dot" /> STUDENT &amp; STAFF ACCESS</div>
-          <h2>{mode === 'register' ? 'Create your account' : 'Welcome back'}</h2>
-          <p className="auth-description">{mode === 'register' ? 'Create a student account to manage your visits.' : 'Choose your portal, then sign in to continue.'}</p>
-        </div>
-        <div className="auth-role-picker" aria-label="Choose your portal">
-          <button type="button" className={`auth-role-option ${accountType === 'student' ? 'selected' : ''}`} aria-pressed={accountType === 'student'} onClick={() => chooseAccountType('student')}>
-            <span className="auth-role-icon"><Icon name="users" /></span><span><strong>Student</strong><small>Tickets &amp; appointments</small></span>
-          </button>
-          <button type="button" className={`auth-role-option ${accountType === 'staff' ? 'selected' : ''}`} aria-pressed={accountType === 'staff'} onClick={() => chooseAccountType('staff')}>
-            <span className="auth-role-icon"><Icon name="grid" /></span><span><strong>Staff</strong><small>Service operations</small></span>
-          </button>
-        </div>
-        <form className="form-stack" onSubmit={submit}>
-          {mode === 'register' && <label>Full name<input required maxLength={100} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></label>}
-          <label>Email address<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-          <label>Password<input required type="password" minLength={8} maxLength={128} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          <button className="primary-button full-width" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create student account' : `Sign in as ${accountType}`}</button>
-        </form>
-        {accountType === 'student'
-          ? <p className="auth-switch">{mode === 'register' ? 'Already have an account?' : 'New to Queuewise?'} <button type="button" onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'Sign in' : 'Create student account'}</button></p>
-          : <p className="auth-admin-note">Staff accounts are provided by your administrator. Registration is for students.</p>}
-      </section>
-    </div>
-  </div>;
-}
-
-function StudentPortal({ auth, onSignOut }) {
-  const [tokens, setTokens] = useState([]);
-  const [appointments, setAppointments] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [lastUpdated, setLastUpdated] = useState(null);
-  const [service, setService] = useState(SERVICE_CATALOG[0]);
-  const [customerName, setCustomerName] = useState(auth.user.name);
-  const [appointmentDate, setAppointmentDate] = useState(localDateTime(Date.now() + 60 * 60 * 1000));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [ticket, setTicket] = useState(null);
-  const [resolutionNotice, setResolutionNotice] = useState(null);
-  const previousStatuses = useRef(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      const [nextTokens, nextAppointments] = await Promise.all([
-        request('/me/tokens'),
-        request('/me/appointments'),
-      ]);
-      const currentStatuses = new Map([
-        ...nextTokens.map((item) => [`token:${item._id}`, item.status]),
-        ...nextAppointments.map((item) => [`appointment:${item._id}`, item.status]),
-      ]);
-      if (previousStatuses.current) {
-        const resolvedToken = nextTokens.find((item) => (
-          item.status === 'completed'
-          && previousStatuses.current.get(`token:${item._id}`) !== 'completed'
-        ));
-        const resolvedAppointment = nextAppointments.find((item) => (
-          item.status === 'completed'
-          && previousStatuses.current.get(`appointment:${item._id}`) !== 'completed'
-        ));
-        if (resolvedToken) {
-          setResolutionNotice({
-            id: `token:${resolvedToken._id}`,
-            message: `Your query for ${resolvedToken.service} has been resolved by staff.`,
-          });
-        } else if (resolvedAppointment) {
-          setResolutionNotice({
-            id: `appointment:${resolvedAppointment._id}`,
-            message: `Your ${resolvedAppointment.service} appointment has been completed by staff.`,
-          });
-        }
-      }
-      previousStatuses.current = currentStatuses;
-      setTokens(nextTokens);
-      setAppointments(nextAppointments);
-      setLastUpdated(new Date());
-      setError('');
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 15000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
-
-  async function issueToken(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const nextTicket = await request('/tokens', {
-        method: 'POST',
-        body: JSON.stringify({ service, customerName: customerName.trim() }),
-      });
-      setTicket({ type: 'token', ...nextTicket });
-      await refresh();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function bookAppointment(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const appointment = await request('/appointments', {
-        method: 'POST',
-        body: JSON.stringify({
-          service,
-          customerName: customerName.trim(),
-          scheduledAt: new Date(appointmentDate).toISOString(),
-        }),
-      });
-      setTicket({ type: 'appointment', ...appointment });
-      await refresh();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const activeTickets = tokens.filter((item) => ['waiting', 'serving'].includes(item.status)).length;
-  const upcomingAppointments = appointments.filter((item) => (
-    ['booked', 'checked_in'].includes(item.status) && new Date(item.scheduledAt) >= new Date()
-  )).length;
-
-  return <div className="student-page">
-    <header className="student-header">
-      <a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
-      <div className="student-account"><span className="student-avatar">{auth.user.name.slice(0, 1).toUpperCase()}</span><span className="student-account-name">{auth.user.name}<small>Student account</small></span><button className="subtle-button" onClick={onSignOut}>Sign out</button></div>
-    </header>
-    <main className="student-content">
-      <section className="student-welcome">
-        <div><div className="eyebrow"><span className="eyebrow-dot" /> STUDENT PORTAL</div><h1>Welcome, {auth.user.name.split(' ')[0]}</h1><p className="welcome-subtitle">Everything for your next visit, all in one place.</p></div>
-        <div className="student-refresh"><span>{lastUpdated ? `Updated ${formatTime(lastUpdated)}` : 'Your visits at a glance'}</span><button className="subtle-button" onClick={refresh} disabled={loading}><Icon name="refresh" size={15} /> Refresh</button></div>
-      </section>
-      {error && <div className="student-error" role="alert">{error}</div>}
-      <section className="student-summary" aria-label="Your activity summary">
-        <article className="student-summary-card"><span className="student-summary-icon blue-icon"><Icon name="queue" /></span><div><strong>{activeTickets}</strong><span>Active tickets</span></div></article>
-        <article className="student-summary-card"><span className="student-summary-icon violet-icon"><Icon name="calendar" /></span><div><strong>{upcomingAppointments}</strong><span>Upcoming visits</span></div></article>
-        <article className="student-summary-card"><span className="student-summary-icon green-icon"><Icon name="check" /></span><div><strong>{tokens.length + appointments.length}</strong><span>Total bookings</span></div></article>
-      </section>
-      <section className="student-actions-grid">
-      <section className="panel student-issue-panel">
-        <div className="form-panel-title"><span className="form-icon blue-icon"><Icon name="plus" /></span><div><h2>Get a queue ticket</h2><p>We’ll assign the least busy counter for your service.</p></div></div>
-        <form className="student-issue-form" onSubmit={issueToken}>
-          <label>Your name<input value={customerName} maxLength={100} onChange={(event) => setCustomerName(event.target.value)} required /></label>
-          <label>Service<select value={service} onChange={(event) => setService(event.target.value)}>{SERVICE_CATALOG.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-          <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Issuing…' : 'Issue ticket'}</button>
-        </form>
-      </section>
-      <section className="panel student-issue-panel">
-        <div className="form-panel-title"><span className="form-icon violet-icon"><Icon name="calendar" /></span><div><h2>Book an appointment</h2><p>Choose a time and we’ll find an available counter.</p></div></div>
-        <form className="student-issue-form student-appointment-form" onSubmit={bookAppointment}>
-          <label>Your name<input value={customerName} maxLength={100} onChange={(event) => setCustomerName(event.target.value)} required /></label>
-          <label>Service<select value={service} onChange={(event) => setService(event.target.value)}>{SERVICE_CATALOG.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-          <label>Date &amp; time<input type="datetime-local" min={localDateTime(Date.now())} value={appointmentDate} onChange={(event) => setAppointmentDate(event.target.value)} required /></label>
-          <button className="secondary-button" type="submit" disabled={busy}>{busy ? 'Booking…' : 'Book appointment'}</button>
-        </form>
-      </section>
-      </section>
-      <section className="panel student-list-panel">
-        <PanelHeading kicker="YOUR ACCOUNT" title="My tickets" detail={`${tokens.length} ${tokens.length === 1 ? 'ticket' : 'tickets'}`} />
-        {tokens.length ? <div className="student-ticket-list">{tokens.map((item) => <article className="student-ticket" key={item._id}>
-          <span className={`token-badge ${item.status}`}>{String(item.tokenNumber).padStart(2, '0')}</span>
-          <div className="student-ticket-copy"><strong>Token #{item.tokenNumber} · {item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.createdAt)}</span></div>
-          <div className="student-ticket-status">
-            <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
-            {item.status === 'completed' && <span className="student-resolution-copy">Your query has been resolved.</span>}
-          </div>
-          <button className="small-action" onClick={() => setTicket({ type: 'token', ...item })}>View ticket</button>
-        </article>)}</div> : <EmptyState title={loading ? 'Loading tickets…' : 'No tickets yet'} text={loading ? 'Getting your latest activity.' : 'Your issued tickets will appear here with live status updates.'} />}
-      </section>
-      <section className="panel student-list-panel">
-        <PanelHeading kicker="UPCOMING VISITS" title="My appointments" detail={`${appointments.length} appointments`} />
-        {appointments.length ? <div className="student-ticket-list">{appointments.map((item) => <article className="student-ticket" key={item._id}>
-          <span className="appointment-date"><strong>{new Intl.DateTimeFormat(undefined, { day: '2-digit' }).format(new Date(item.scheduledAt))}</strong><span>{new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(item.scheduledAt))}</span></span>
-          <div className="student-ticket-copy"><strong>{item.service}</strong><span>{item.counterId?.name || 'Counter assigned'} · {formatDate(item.scheduledAt)}</span></div>
-          <div className="student-ticket-status">
-            <span className={`status-pill ${item.status}`}>{item.status.replace('_', ' ')}</span>
-            {item.status === 'completed' && <span className="student-resolution-copy">Your appointment is complete.</span>}
-          </div>
-        </article>)}</div> : <EmptyState title={loading ? 'Loading appointments…' : 'No appointments yet'} text={loading ? 'Getting your latest activity.' : 'Appointments made with your account will appear here.'} />}
-      </section>
-    </main>
-    {resolutionNotice && <div className="student-resolution-banner" role="status">
-      <span className="student-resolution-icon"><Icon name="check" size={17} /></span>
-      <span>{resolutionNotice.message}</span>
-      <button type="button" aria-label="Dismiss update" onClick={() => setResolutionNotice(null)}><Icon name="close" size={15} /></button>
-    </div>}
-    {ticket && <div className="qr-overlay" role="presentation" onClick={() => setTicket(null)}>
-      <section className="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="student-ticket-title" onClick={(event) => event.stopPropagation()}>
-        <button className="qr-close" aria-label="Close ticket" onClick={() => setTicket(null)}><Icon name="close" size={18} /></button>
-        <div className="panel-kicker">{ticket.type === 'token' ? 'QUEUE TICKET' : 'APPOINTMENT CONFIRMED'}</div>
-        <h2 id="student-ticket-title">{ticket.type === 'token' ? `Token #${ticket.tokenNumber}` : 'Your appointment is booked'}</h2>
-        <p className="qr-service">{ticket.service}</p>
-        <div className="qr-code-wrap"><QRCodeSVG value={ticketUrl(ticket.publicCode)} size={184} level="M" includeMargin /></div>
-        <div className="qr-details">
-          <span>Status · {ticket.status}</span>
-          {ticket.counter?.name && <span>Counter · {ticket.counter.name}{ticket.counter.code ? ` (${ticket.counter.code})` : ''}</span>}
-          {ticket.queuePosition != null && <span>You’re number {ticket.queuePosition} in line</span>}
-          {ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}
-          {ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}
-          {ticket.status === 'completed' && <strong className="ticket-resolution-message">Your query has been resolved by staff.</strong>}
-        </div>
-        <p className="qr-caption">Scan the code any time to check this ticket’s public status.</p>
-      </section>
-    </div>}
-  </div>;
-}
-
-function PublicTicketPage({ code }) {
-  const [ticket, setTicket] = useState(null);
-  const [error, setError] = useState('');
-
-  const refresh = useCallback(async () => {
-    try {
-      setTicket(await request(`/public/tickets/${encodeURIComponent(code)}`));
-      setError('');
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }, [code]);
-
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 15000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
-
-  return <div className="auth-page"><section className="auth-card ticket-status-card">
-    <a className="brand auth-brand" href="#"><span className="brand-mark"><span /></span><span>queuewise<span className="brand-period">.</span></span></a>
-    <div className="eyebrow"><span className="eyebrow-dot" /> PUBLIC TICKET STATUS</div>
-    {error ? <><h1>Ticket unavailable</h1><p className="auth-error">{error}</p></> : ticket ? <>
-      <h1>{ticket.type === 'token' ? `Token #${ticket.tokenNumber}` : 'Your appointment'}</h1>
-      <p className="auth-description">{ticket.service}</p>
-      <div className="ticket-status-details">
-        <strong className={`status-pill ${ticket.status}`}>{ticket.status.replace('_', ' ')}</strong>
-        {ticket.counter?.name && <span>{ticket.counter.name}{ticket.counter.code ? ` · ${ticket.counter.code}` : ''}</span>}
-        {ticket.waitMinutes != null && <span>Estimated wait · {ticket.waitMinutes} min</span>}
-        {ticket.scheduledAt && <span>Scheduled · {formatDate(ticket.scheduledAt)}</span>}
-      </div>
-      <p className="auth-admin-note">Ticket status refreshes automatically.</p>
-    </> : <p className="auth-description">Loading ticket status…</p>}
-  </section></div>;
-}
-
-function StatCard({ label, value, meta, icon, tone }) {
-  return <article className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} /></div><div className="stat-content"><span>{label}</span><strong>{value}</strong><small>{meta}</small></div><span className={`stat-accent ${tone}`} /></article>;
-}
-
-function PanelHeading({ kicker, title, detail, action }) {
-  return <div className="panel-heading"><div><div className="panel-kicker">{kicker}</div><div className="panel-title-row"><h2>{title}</h2>{detail && <span className="panel-detail">{detail}</span>}</div></div>{action}</div>;
-}
-
-function EmptyState({ title, text, action }) {
-  return <div className="empty-state"><span className="empty-icon"><Icon name="spark" size={18} /></span><strong>{title}</strong><p>{text}</p>{action}</div>;
-}
-
-function pageDescription(pathname) {
-  const descriptions = {
-    '/queue': 'Issue tokens and manage visitors waiting at your service counters.',
-    '/recommendations': 'Compare quieter counters and time windows for each service.',
-    '/appointments': 'Book appointments and check visitors in when they arrive.',
-    '/analytics': 'Review service demand, completions, and no-show patterns.',
-    '/services': 'Configure counters and choose which services each one handles.',
-  };
-  return descriptions[pathname] || 'Manage your service operations.';
-}
-
-function CounterServiceEditor({ counter, requestedService, onSave }) {
-  const [services, setServices] = useState((counter.services || []).join(', '));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  async function submit(event) {
-    event.preventDefault();
-    setSaving(true);
-    setError('');
-    try {
-      const values = [...new Set(services.split(',').map((item) => item.trim()).filter(Boolean))];
-      await onSave(counter, values);
-      setServices(values.join(', '));
-    } catch (saveError) {
-      setError(saveError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function assignRequestedService() {
-    const values = [...new Set([...services.split(',').map((item) => item.trim()).filter(Boolean), requestedService])];
-    setSaving(true);
-    setError('');
-    try {
-      await onSave(counter, values);
-      setServices(values.join(', '));
-    } catch (saveError) {
-      setError(saveError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="counter-chip">
-      <div className="counter-chip-summary">
-        <span className="counter-chip-mark">{counter.code}</span>
-        <span><strong>{counter.name}</strong><small>{counter.capacity} {counter.capacity === 1 ? 'service lane' : 'service lanes'}</small></span>
-        <i className={counter.isActive ? 'active' : ''} title={counter.isActive ? 'Active' : 'Inactive'} />
-      </div>
-      <form className="counter-service-form" onSubmit={submit}>
-        <label>Supported services<input value={services} onChange={(event) => setServices(event.target.value)} placeholder="Leave blank to accept all services" /></label>
-        <button className="subtle-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save services'}</button>
-        {error && <span className="counter-service-error">{error}</span>}
-      </form>
-      {counter.services.length > 0 && !counter.services.includes(requestedService)
-        && <button className="assign-service-button" type="button" disabled={saving} onClick={assignRequestedService}>
-          {saving ? 'Assigning…' : `Add ${requestedService} to ${counter.name}`}
-        </button>}
+      {ticketReceipt && <QRDialog ticket={ticketReceipt} onClose={() => setTicketReceipt(null)} />}
     </div>
   );
 }

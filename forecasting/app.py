@@ -23,6 +23,8 @@ class ForecastHandler(BaseHTTPRequestHandler):
             if content_length < 1 or content_length > 1_000_000:
                 raise ValueError("Request body must be between 1 byte and 1 MB")
             payload = json.loads(self.rfile.read(content_length))
+            if not isinstance(payload, dict):
+                raise ValueError("Request body must be a JSON object")
             target_date = date.fromisoformat(payload["targetDate"])
             history = self._validated_history(payload["history"])
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:

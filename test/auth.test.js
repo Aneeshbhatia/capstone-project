@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { requireAdmin } = require('../src/middleware/auth');
+const { requireAdmin, requireStaff } = require('../src/middleware/auth');
 const {
   createSessionToken,
   hashPassword,
@@ -23,6 +23,7 @@ test('sessions reject tampering and expired tokens', () => {
 
   assert.deepEqual(verifySessionToken(token, secret, 1_800_000_001_000), {
     userId: 'student-123',
+    sessionVersion: 0,
   });
   assert.equal(verifySessionToken(token, `${secret}changed`, 1_800_000_001_000), null);
   assert.equal(verifySessionToken(token, secret, 1_800_050_000_000), null);
@@ -54,5 +55,26 @@ test('administrator middleware rejects student accounts', () => {
 
   assert.equal(statusCode, 403);
   assert.deepEqual(responseBody, { error: 'Administrator access required' });
+  assert.equal(nextCalled, false);
+});
+
+test('staff middleware permits staff while administrator middleware remains admin-only', () => {
+  let statusCode;
+  let nextCalled = false;
+  const response = {
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json() {},
+  };
+  const request = { user: { role: 'staff' } };
+
+  requireStaff(request, response, () => { nextCalled = true; });
+  assert.equal(nextCalled, true);
+
+  nextCalled = false;
+  requireAdmin(request, response, () => { nextCalled = true; });
+  assert.equal(statusCode, 403);
   assert.equal(nextCalled, false);
 });
